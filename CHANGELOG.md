@@ -14,6 +14,44 @@ Every release from 1.11.1 on has **platform notes**:
   basis and has no CI; see "Syncing macOS" in [CLAUDE.md](CLAUDE.md).
 - **Windows** (from 2.1.0): the same, for native Windows. Best effort, no CI.
 
+## 2.16.1 (unreleased)
+
+Tests only: nothing changes for courses.
+
+- **The superloop parser against gcc.** `tests/superloop_gcc.js` has a fourth
+  part: C as people write it, without the parentheses the random expressions
+  put around every operation (`a - b * c << d`, `a ? b : c ? d : e`, `-a++`,
+  `(uint)-b * 2`, the SDK's typedef names in casts, literals of every form).
+  Expressions, and statements that change variables (`a = b += c`), must give
+  gcc's values. Statements that C rejects (`a || b = 1`, `(uint8_t)a = 3`,
+  `c ? a : b = 3`, and statements with a token left out, doubled, swapped or put
+  in) must be rejected by the widget too, apart from what it does not support.
+  Six kinds of parser bugs, planted on purpose (among them the ways tree-sitter's
+  C grammar reads `-a++` and `a || b = 1`), all make the check fail.
+- **clang as a second UBSan.** gcc's front end folds some undefined behaviour
+  away before its UBSan sees it, even at `-O0`: constant expressions, values
+  nobody uses, `a - b || c`, `x * 0`, arithmetic cut to a smaller type
+  (`(uint32_t)(a + b)`). clang's UBSan, in trap mode, sees all of them. Undefined
+  behaviour the interpreter finds must now be confirmed by gcc's or clang's
+  UBSan; without clang it is listed, not failed. With clang, gcc 16 works for
+  this check too.
+- **Random cases that are all different.** The random numbers came from a
+  generator in floating point that repeated after about 10 000 numbers: the
+  4000 random expressions were 760 different ones, and `SUPERLOOP_CASES=20000`
+  added none. The new generator (mulberry32, exact 32-bit arithmetic) gives as
+  many different cases as asked for. The interpreter agrees with gcc and the
+  two UBSans on all of them.
+
+Platform notes:
+
+- **Dependencies:** none for courses. The Check workflow installs `clang`, for
+  `tests/superloop_gcc.js`.
+- **Ubuntu / CI:** `scripts/check.py` passes on Ubuntu 24.04 (WSL), 257 checks,
+  with `CC=gcc-13` and clang 19.1.7; `tests/superloop_gcc.js` also with gcc
+  16.2.0, `-m32`, 4000 and 20 000 cases. The Check workflow: not run yet.
+- **macOS:** untested; tests only.
+- **Windows:** untested; tests only.
+
 ## 2.16.0 (2026-11-18)
 
 Pages on their own, for courses that keep their content in Brightspace itself

@@ -168,7 +168,10 @@ error that says what is not supported, never a silent misreading.
 - Division truncates towards zero; `%` has the sign of the left operand.
 
 The interpreter is checked against gcc on thousands of random expressions
-for every build of course-tools (`tests/superloop_gcc.js`).
+for every build of course-tools (`tests/superloop_gcc.js`), and so is the way
+it reads C: random expressions and statements written without extra
+parentheses must give gcc's values, and the widget must reject the
+statements gcc rejects (apart from what it does not support).
 
 ### The SDK
 

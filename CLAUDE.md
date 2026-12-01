@@ -55,7 +55,7 @@ what changed recently.
 | `tests/statemachine.js` | tests of the state machines: running, mistakes, layouts that must not overlap, the PDF form (`quarto run tests/statemachine.js`, also run by `check.py`) |
 | `tests/statemachine_browser.js` | the test course's state machines in Chrome Headless Shell, driven over the DevTools protocol (run by `check.py` after the build) |
 | `tests/superloop.js` | tests of the superloop interpreter: C's integer rules, every row of the undefined-behaviour table (the values a Pico gives), mistakes, the lesson programs with scripted presses, goals and the PDF form (`quarto run tests/superloop.js`, also run by `check.py`) |
-| `tests/superloop_gcc.js` | the interpreter against gcc: thousands of random expressions (values, and undefined behaviour against UBSan), every superloop program of the test course compiled with gcc, and `printf` against the Pico SDK's own `printf.c` (from `PICO_SDK_PATH`, or downloaded at the tag `PICO_SDK` in the file) on random formats (run by `check.py` after the build; needs gcc 13 to 15, not 16 or later (see *Checking a change*), `-m32` with `gcc-multilib` as in CI) |
+| `tests/superloop_gcc.js` | the interpreter against gcc: thousands of random expressions (values, and undefined behaviour against UBSan, gcc's and clang's), every superloop program of the test course compiled with gcc, `printf` against the Pico SDK's own `printf.c` (from `PICO_SDK_PATH`, or downloaded at the tag `PICO_SDK` in the file) on random formats, and the parser on C written without extra parentheses (values of expressions and of statements that change variables; statements gcc rejects, also with a token left out, doubled, swapped or put in) (run by `check.py` after the build; gcc 13 or later and clang, `-m32` with `gcc-multilib` as in CI; see *Checking a change*) |
 | `tests/superloop_browser.js` | the test course's superloop blocks in Chrome Headless Shell (run by `check.py` after the build) |
 | `docs/authoring.md`, `docs/course-info.md` | documentation for course authors (state machines: `docs/statemachines.md`; superloop blocks: `docs/superloop.md`) |
 | `install.sh`, `install.ps1`, `requirements.md` | local installation: Ubuntu and macOS (`install.sh`: system packages, uv, `uv tool install`, `course setup`), Windows (`install.ps1`: the same without system packages) |
@@ -106,7 +106,10 @@ what changed recently.
   were USB stdio's behaviour and times (the `USB` constants); `printf` is
   the SDK's `pico_printf`, quirks included. Change them only together with
   `docs/superloop.md` and `tests/superloop.js`, and run
-  `tests/superloop_gcc.js`.
+  `tests/superloop_gcc.js`. The parser stays hand-written (tree-sitter was
+  tried in December 2026 and read C wrongly where it matters: `-a++`,
+  `a || b = 1`, casts to typedef names). When it learns more of C, add the
+  new forms to the generators of part 4 of `tests/superloop_gcc.js`.
 - `course preview` writes changed pages one at a time (`stage.sync(settle=...)`,
   `cli._rendered`): Quarto's preview fails silently when it re-renders several
   pages at once, from the second time on. Keep it that way unless a Quarto
@@ -166,16 +169,19 @@ what changed recently.
    `quarto run tests/superloop.js` and `quarto run tests/superloop_gcc.js`
    the superloop interpreter (`SUPERLOOP_CASES=30000` for more random cases).
    Run the gcc check (`tests/superloop_gcc.js`, also run by `check.py`) with
-   gcc 13, as CI does (`CC=gcc-13`), or gcc 14 or 15 if one of those is
-   installed with 32-bit support (`gcc-multilib`, for `-m32`). Not with gcc
-   16 or later: since 16.1, gcc turns `(unsigned)-(int)x` into
+   gcc 13 or later installed with 32-bit support (`gcc-multilib`, for
+   `-m32`; CI uses gcc 13, `CC=gcc-13`), and with clang (`CLANG`, default
+   `clang`; CI installs it). gcc's front end folds some undefined behaviour
+   away before its UBSan sees it, even at `-O0`: constant expressions,
+   values nobody uses, `a - b || c`, `x * 0`, arithmetic cut to a smaller
+   type (`(uint32_t)(a + b)`). clang's UBSan (trap mode) sees them, so
+   undefined behaviour the interpreter finds must be confirmed by one of the
+   two; without clang, what only clang could confirm is listed, not failed.
+   gcc 16 folds more: since 16.1 it turns `(unsigned)-(int)x` into
    `-(unsigned)x` when `x` goes through a conversion of the same width, as
-   every read of a `volatile` does (the random cases use `volatile`
-   variables). The negation is then unsigned, UBSan no longer sees its
-   signed overflow, and the check fails although the interpreter is right.
-   The rule is in gcc's `match.pd` (commit 5e363ffefac, PR
-   tree-optimization/120031); it has no `TYPE_OVERFLOW_SANITIZED` guard,
-   and gcc's master still had none in November 2026.
+   every read of a `volatile` does (`match.pd`, commit 5e363ffefac, PR
+   tree-optimization/120031, no `TYPE_OVERFLOW_SANITIZED` guard). With clang
+   this is no problem (gcc 16.2.0, 20 000 cases, December 2026).
 3. For changes that affect how pages look, also look at the pages: run
    `course preview` in a copy of `tests/course`, or build a real course.
 
