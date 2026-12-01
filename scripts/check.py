@@ -48,7 +48,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
-from course_tools import info, menu, slim, tools  # noqa: E402  (standard library only, like this script)
+from course_tools import __version__, info, menu, slim, tools  # noqa: E402  (standard library only, like this script)
+from course_tools.cli import BUILD_STATE, BUILD_STATE_VERSION, _build_inputs, _incremental_pages  # noqa: E402
 
 COURSE = REPO / "tests" / "course"
 SITE_URL = "https://example.org/check/"
@@ -335,7 +336,102 @@ def check_build(c: Checks, course_cmd: list[str], course: Path, html_only: bool)
     stage = run(course_cmd + ["stage", "--source", str(course), "--site-url", SITE_URL] + extra, cwd=course)
     c.ok(stage.returncode == 0 and "(0 files updated)" in stage.stdout,
          "staging again changes nothing", stage.stdout.strip())
+
+    check_incremental_render_plan(c)
+
+    no_op = run(course_cmd + ["build", "--source", str(course), "--output", str(course / "dist"),
+                              "--site-url", SITE_URL] + extra, cwd=course)
+    c.ok(no_op.returncode == 0 and "skipping Quarto render" in no_op.stdout,
+         "an unchanged build skips Quarto", no_op.stdout.strip())
+
+    page = course / "lessons" / "week_01" / "lesson1.md"
+    original = page.read_bytes()
+    marker = b"\n\nINCREMENTAL-RENDER-CHECK\n"
+    untouched = course / "dist" / "lessons" / "week_01" / "lesson2.html"
+    untouched_before = untouched.read_bytes()
+    changed_ok = False
+    try:
+        page.write_bytes(original + marker)
+        staged = run(course_cmd + ["stage", "--source", str(course), "--site-url", SITE_URL] + extra, cwd=course)
+        incremental = run(course_cmd + ["build", "--source", str(course), "--output", str(course / "dist"),
+                                        "--site-url", SITE_URL] + extra, cwd=course)
+        rendered_page = course / "dist" / "lessons" / "week_01" / "lesson1.html"
+        changed_ok = (
+            staged.returncode == 0
+            and incremental.returncode == 0
+            and "Rendering 1 changed page(s) only." in incremental.stdout
+            and "INCREMENTAL-RENDER-CHECK" in rendered_page.read_text(encoding="utf-8")
+            and untouched.read_bytes() == untouched_before
+        )
+    finally:
+        page.write_bytes(original)
+    restored = run(course_cmd + ["build", "--source", str(course), "--output", str(course / "dist"),
+                                 "--site-url", SITE_URL] + extra, cwd=course)
+    restored_ok = (
+        restored.returncode == 0
+        and "Rendering 1 changed page(s) only." in restored.stdout
+        and "INCREMENTAL-RENDER-CHECK" not in rendered_page.read_text(encoding="utf-8")
+    )
+    c.ok(changed_ok, "a page staged before the build is rendered by itself", incremental.stdout.strip())
+    c.ok(restored_ok, "restoring a page also renders only that page", restored.stdout.strip())
     return True
+
+
+def check_incremental_render_plan(c: Checks) -> None:
+    c.section("Incremental render decisions")
+    with tempfile.TemporaryDirectory() as temporary:
+        stage = Path(temporary)
+        fingerprint_stage = stage / "fingerprints"
+        fingerprint_stage.mkdir()
+        binary_asset = fingerprint_stage / "asset.bin"
+        binary_asset.write_bytes(b"first")
+        (fingerprint_stage / ".course-stage.json").write_text(json.dumps(["asset.bin"]), encoding="utf-8")
+        before = _build_inputs(fingerprint_stage)
+        timestamp = binary_asset.stat().st_mtime_ns
+        binary_asset.write_bytes(b"other")
+        os.utime(binary_asset, ns=(timestamp, timestamp))
+        after = _build_inputs(fingerprint_stage)
+        c.ok(before["asset.bin"] != after["asset.bin"],
+             "binary changes are detected when size and timestamp stay the same")
+
+        site = stage / "_site"
+        site.mkdir()
+        (site / "index.html").write_text("site", encoding="utf-8")
+        inputs = {
+            "lesson.qmd": {"sha256": "old"},
+            "_course/theme.css": {"mtime": 1, "size": 20},
+        }
+        state = {
+            "version": BUILD_STATE_VERSION,
+            "course_tools_version": __version__,
+            "pdf": False,
+            "quarto_version": "Quarto 1.10.18",
+            "inputs": inputs,
+            "outputs": ["index.html"],
+        }
+        (stage / BUILD_STATE).write_text(json.dumps(state), encoding="utf-8")
+
+        pages, reason = _incremental_pages(stage, inputs, False, "Quarto 1.10.18")
+        c.ok(pages == [] and reason is None, "unchanged inputs need no render")
+        page_change = {**inputs, "lesson.qmd": {"sha256": "new"}}
+        pages, reason = _incremental_pages(stage, page_change, False, "Quarto 1.10.18")
+        c.ok(pages == ["lesson.qmd"] and reason is None, "changed pages can render incrementally")
+        asset_change = {**inputs, "_course/theme.css": {"mtime": 2, "size": 20}}
+        pages, reason = _incremental_pages(stage, asset_change, False, "Quarto 1.10.18")
+        c.ok(pages is None and reason is not None, "shared asset changes need a full render")
+        pages, reason = _incremental_pages(stage, {"lesson.qmd": inputs["lesson.qmd"]}, False, "Quarto 1.10.18")
+        c.ok(pages is None and reason is not None, "removed inputs need a full render")
+        pages, reason = _incremental_pages(stage, inputs, True, "Quarto 1.10.18")
+        c.ok(pages is None and reason is not None, "changing output formats needs a full render")
+        state["course_tools_version"] = "0.0.0"
+        (stage / BUILD_STATE).write_text(json.dumps(state), encoding="utf-8")
+        pages, reason = _incremental_pages(stage, inputs, False, "Quarto 1.10.18")
+        c.ok(pages is None and reason is not None, "changing course-tools versions needs a full render")
+        state["course_tools_version"] = __version__
+        (stage / BUILD_STATE).write_text(json.dumps(state), encoding="utf-8")
+        (site / "index.html").unlink()
+        pages, reason = _incremental_pages(stage, inputs, False, "Quarto 1.10.18")
+        c.ok(pages is None and reason is not None, "missing rendered output needs a full render")
 
 
 def check_preview_stage(c: Checks, course_cmd: list[str], course: Path) -> None:

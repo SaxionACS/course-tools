@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -22,6 +24,8 @@ from .widgets import CACHE as WIDGET_CACHE
 
 STAGE_DIR = ".build"
 OUTPUT_DIR = "dist"
+BUILD_STATE = ".course-build-state.json"
+BUILD_STATE_VERSION = 3
 
 
 # --------------------------------------------------------------------------
@@ -69,19 +73,109 @@ def _stage(source: Path, opts: Options, verbose: bool = True, settle=None) -> Pa
     return stage
 
 
+def _build_inputs(stage: Path) -> dict[str, dict[str, int | str]]:
+    """Fingerprint the files written by the stager, excluding Quarto's output."""
+    manifest = json.loads((stage / ".course-stage.json").read_text(encoding="utf-8"))
+    inputs = {}
+    for rel in manifest:
+        path = stage / rel
+        digest = hashlib.sha256()
+        with path.open("rb") as file:
+            for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                digest.update(chunk)
+        inputs[rel] = {"sha256": digest.hexdigest()}
+    return inputs
+
+
+def _render_outputs(stage: Path) -> list[str]:
+    site = stage / "_site"
+    return sorted(path.relative_to(site).as_posix() for path in site.rglob("*") if path.is_file())
+
+
+def _incremental_pages(
+    stage: Path, inputs: dict[str, dict[str, int | str]], pdf: bool, quarto_version: str | None,
+) -> tuple[list[str] | None, str | None]:
+    """Return changed pages, or None when a full render is needed."""
+    state_path = stage / BUILD_STATE
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, "there is no valid state from a previous successful build"
+
+    if not isinstance(state, dict) or state.get("version") != BUILD_STATE_VERSION:
+        return None, "the previous build state is missing or has an unsupported version"
+    if (state.get("pdf") != pdf or state.get("quarto_version") != quarto_version
+            or state.get("course_tools_version") != __version__):
+        return None, "course-tools, Quarto, or output formats changed"
+    previous = state.get("inputs")
+    outputs = state.get("outputs")
+    if not isinstance(previous, dict) or not isinstance(outputs, list) or not outputs:
+        return None, "the previous build state is incomplete"
+
+    site = stage / "_site"
+    for rel in outputs:
+        if not isinstance(rel, str):
+            return None, "the previous build state is invalid"
+        path = Path(rel)
+        if path.is_absolute() or ".." in path.parts or not (site / path).is_file():
+            return None, "a previously rendered output is missing"
+
+    if set(previous) - set(inputs):
+        return None, "a staged input was removed"
+    changed = sorted(rel for rel, fingerprint in inputs.items() if previous.get(rel) != fingerprint)
+    if not changed:
+        return [], None
+    if any(not rel.endswith(".qmd") for rel in changed):
+        return None, "a shared asset or project setting changed"
+    return changed, None
+
+
+def _write_build_state(stage: Path, inputs: dict[str, dict[str, int | str]], pdf: bool,
+                       quarto_version: str | None) -> None:
+    state = {
+        "version": BUILD_STATE_VERSION,
+        "course_tools_version": __version__,
+        "pdf": pdf,
+        "quarto_version": quarto_version,
+        "inputs": inputs,
+        "outputs": _render_outputs(stage),
+    }
+    state_path = stage / BUILD_STATE
+    temporary_path = state_path.with_suffix(".tmp")
+    temporary_path.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+    temporary_path.replace(state_path)
+
+
 def cmd_build(args) -> int:
     source = Path(args.source).resolve()
     quarto, env = _tool(tools.quarto), _tool(lambda: tools.environment(pdf=not args.html_only))
     opts = Options(site_url=args.site_url, pdf=not args.html_only, plantuml=_tool(tools.plantuml))
     stage = _stage(source, opts)
-    cmd = [quarto, "render", str(stage)]
-    if args.html_only:
-        cmd += ["--to", "html"]
-    print("Running:", " ".join(cmd))
-    result = subprocess.run(cmd, env=env)
-    if result.returncode != 0:
-        print("error: Quarto failed", file=sys.stderr)
-        return result.returncode
+    pdf = not args.html_only
+    quarto_version = _version([quarto, "--version"])
+    inputs = _build_inputs(stage)
+    pages, reason = _incremental_pages(stage, inputs, pdf, quarto_version)
+    if pages is None:
+        print(f"Running full Quarto render because {reason}.")
+        commands = [[quarto, "render", str(stage)]]
+    elif not pages:
+        print("No course inputs changed; skipping Quarto render.")
+        commands = []
+    else:
+        print(f"Rendering {len(pages)} changed page(s) only.")
+        commands = [[quarto, "render", str(stage / page), "--no-clean"] for page in pages]
+
+    for cmd in commands:
+        if args.html_only:
+            cmd += ["--to", "html"]
+        print("Running:", " ".join(cmd))
+        result = subprocess.run(cmd, env=env)
+        if result.returncode != 0:
+            print("error: Quarto failed", file=sys.stderr)
+            return result.returncode
+    if pages is None or pages:
+        _write_build_state(stage, inputs, pdf, quarto_version)
+
     out = Path(args.output).resolve()
     if out.exists():
         shutil.rmtree(out)

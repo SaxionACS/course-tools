@@ -44,9 +44,14 @@ course repository ──► course stage ──► .build/ (Quarto project) ─�
      program runs there with its script, in the block's own sandboxed
      interpreter.
    - The sidebar is generated, organised by week.
-3. Quarto renders every page to HTML and, with Typst, to PDF. The Lua filters
-   in `src/course_tools/assets/filters` add the PDF button, the slides box
-   and the starter-files box, turn self-checks, predictions and comparisons
+3. Quarto renders every page to HTML and, with Typst, to PDF on the first
+   build. Later builds render only pages whose staged content changed; a build
+   with no changes skips Quarto. Changes to shared assets or project settings,
+   removed files, or missing build state trigger a full render. The render
+   state is kept in `.build/`, so `course clean` makes the next build a full
+   render. The Lua filters in `src/course_tools/assets/filters` add the PDF
+   button, the slides box and the starter-files box, turn self-checks,
+   predictions and comparisons
    into interactive blocks, add Compiler Explorer links, widgets, state
    machines and superloop blocks, and
    make links absolute in PDFs.
