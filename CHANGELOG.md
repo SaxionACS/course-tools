@@ -83,8 +83,7 @@ Platform notes:
   `tests/superloop_gcc.js`.
 - **Ubuntu / CI:** `scripts/check.py` passes on Ubuntu 24.04 (WSL), 283 checks,
   with gcc 16.2.0 and clang 19.1.7, also `--html-only`; it runs with a
-  `python3` without PyYAML, as the script promises. The Check workflow has not
-  run yet.
+  `python3` without PyYAML, as the script promises. The Check workflow passes.
 - **macOS:** untested. The build state is a JSON file in `.build/`; Quarto gets
   the changed pages as several inputs of one `quarto render`.
 - **Windows:** untested. The build reads Quarto's error output through a pipe
