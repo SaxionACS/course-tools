@@ -927,7 +927,8 @@ def check_superloop_gcc(c: Checks, course: Path) -> None:
     except tools.ToolError as e:
         out, lines = None, [str(e)]
     c.ok(out is not None and out.returncode == 0 and lines and lines[-1].endswith(" ok, 0 failed"),
-         "random expressions give gcc's values, and undefined behaviour where UBSan finds it; every block program compiles"
+         "random expressions give gcc's values, and undefined behaviour where UBSan (gcc's or clang's) finds it; "
+         "C written without extra parentheses is read as gcc reads it, and rejected where gcc rejects it; every block program compiles"
          + (f" ({lines[0]}; {lines[-1]})" if lines else ""), "\n        ".join(lines[-15:]))
 
 

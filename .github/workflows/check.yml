@@ -29,11 +29,12 @@ jobs:
 
       # gcc-multilib: tests/superloop_gcc.js checks the superloop interpreter against
       # gcc -m32 -funsigned-char (int and long 32 bits, char unsigned, as on the RP2040),
-      # with the 32-bit UndefinedBehaviorSanitizer. Only this check needs it.
-      - name: Install Graphviz, poppler (pdftotext, pdffonts) and gcc-multilib
+      # with the 32-bit UndefinedBehaviorSanitizer; clang is its second UBSan (trap mode,
+      # which needs no 32-bit run-time library). Only this check needs them.
+      - name: Install Graphviz, poppler (pdftotext, pdffonts), gcc-multilib and clang
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends graphviz poppler-utils gcc-multilib
+          sudo apt-get install -y --no-install-recommends graphviz poppler-utils gcc-multilib clang
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.2   # no major-version tags: pin a release
