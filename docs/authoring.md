@@ -1038,6 +1038,17 @@ a page (a few seconds longer per page; the first start renders every PDF).
 Run `course build` for the full output, including the PDFs, in `dist/`. Add
 `?embed=1` to a page URL to see it as it appears in Brightspace.
 
+After the first build, `course build` renders only the pages you changed (a
+changed key term also renders the glossary), and nothing at all when nothing
+changed. It renders everything again when anything else changed: an image or
+another file, a file in `info/`, a widget, state machine or superloop block,
+a page's title (it is in the sidebar), a new or removed page, or an update of
+course-tools or Quarto. It does so too after `course preview` and after a
+build that failed or that you stopped. The build's warnings about pages it
+did not render again are repeated at the end, so a mistake is reported until
+you fix it. `course clean` removes the build, so that the next one starts
+from scratch. The workflow on GitHub always builds from scratch.
+
 ### Draft pages
 
 A page with `draft: true` in its front matter is shown by `course preview`

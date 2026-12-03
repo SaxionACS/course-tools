@@ -48,8 +48,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
-from course_tools import __version__, info, menu, slim, tools  # noqa: E402  (standard library only, like this script)
-from course_tools.cli import BUILD_STATE, BUILD_STATE_VERSION, _build_inputs, _incremental_pages  # noqa: E402
+from course_tools import incremental, info, menu, slim, tools  # noqa: E402  (standard library only, like this script)
 
 COURSE = REPO / "tests" / "course"
 SITE_URL = "https://example.org/check/"
@@ -337,101 +336,164 @@ def check_build(c: Checks, course_cmd: list[str], course: Path, html_only: bool)
     c.ok(stage.returncode == 0 and "(0 files updated)" in stage.stdout,
          "staging again changes nothing", stage.stdout.strip())
 
-    check_incremental_render_plan(c)
-
-    no_op = run(course_cmd + ["build", "--source", str(course), "--output", str(course / "dist"),
-                              "--site-url", SITE_URL] + extra, cwd=course)
-    c.ok(no_op.returncode == 0 and "skipping Quarto render" in no_op.stdout,
-         "an unchanged build skips Quarto", no_op.stdout.strip())
-
-    page = course / "lessons" / "week_01" / "lesson1.md"
-    original = page.read_bytes()
-    marker = b"\n\nINCREMENTAL-RENDER-CHECK\n"
-    untouched = course / "dist" / "lessons" / "week_01" / "lesson2.html"
-    untouched_before = untouched.read_bytes()
-    changed_ok = False
-    try:
-        page.write_bytes(original + marker)
-        staged = run(course_cmd + ["stage", "--source", str(course), "--site-url", SITE_URL] + extra, cwd=course)
-        incremental = run(course_cmd + ["build", "--source", str(course), "--output", str(course / "dist"),
-                                        "--site-url", SITE_URL] + extra, cwd=course)
-        rendered_page = course / "dist" / "lessons" / "week_01" / "lesson1.html"
-        changed_ok = (
-            staged.returncode == 0
-            and incremental.returncode == 0
-            and "Rendering 1 changed page(s) only." in incremental.stdout
-            and "INCREMENTAL-RENDER-CHECK" in rendered_page.read_text(encoding="utf-8")
-            and untouched.read_bytes() == untouched_before
-        )
-    finally:
-        page.write_bytes(original)
-    restored = run(course_cmd + ["build", "--source", str(course), "--output", str(course / "dist"),
-                                 "--site-url", SITE_URL] + extra, cwd=course)
-    restored_ok = (
-        restored.returncode == 0
-        and "Rendering 1 changed page(s) only." in restored.stdout
-        and "INCREMENTAL-RENDER-CHECK" not in rendered_page.read_text(encoding="utf-8")
-    )
-    c.ok(changed_ok, "a page staged before the build is rendered by itself", incremental.stdout.strip())
-    c.ok(restored_ok, "restoring a page also renders only that page", restored.stdout.strip())
+    check_incremental_build(c, course_cmd, course, extra, log)
     return True
 
 
-def check_incremental_render_plan(c: Checks) -> None:
-    c.section("Incremental render decisions")
+# A warning about a page, from the stager or from a Lua filter while Quarto renders the page.
+PAGE_WARNING = re.compile(r"^warning: \S+\.q?md: ")
+
+
+def page_warnings(log: str) -> list[str]:
+    return sorted({line.strip() for line in log.splitlines() if PAGE_WARNING.match(line.strip())})
+
+
+LASTMOD = re.compile(rb"<lastmod>[^<]*</lastmod>")
+
+
+def site_differences(first: Path, second: Path) -> list[str]:
+    """The files that differ between two builds of the site. PDFs only by name: Typst puts the time in them;
+    the sitemap without the times (`lastmod`: when the page's file was written)."""
+    def files(site: Path) -> set[str]:
+        return {p.relative_to(site).as_posix() for p in site.rglob("*") if p.is_file()}
+
+    def content(path: Path) -> bytes:
+        data = path.read_bytes()
+        return LASTMOD.sub(b"", data) if path.name == "sitemap.xml" else data
+    a, b = files(first), files(second)
+    return ([f"only in {first.name}: {rel}" for rel in sorted(a - b)]
+            + [f"only in {second.name}: {rel}" for rel in sorted(b - a)]
+            + [f"differs: {rel}" for rel in sorted(a & b)
+               if not rel.endswith(".pdf") and content(first / rel) != content(second / rel)])
+
+
+def check_incremental_logic(c: Checks) -> None:
+    c.section("Incremental builds: what to render (incremental.py)")
     with tempfile.TemporaryDirectory() as temporary:
         stage = Path(temporary)
-        fingerprint_stage = stage / "fingerprints"
-        fingerprint_stage.mkdir()
-        binary_asset = fingerprint_stage / "asset.bin"
-        binary_asset.write_bytes(b"first")
-        (fingerprint_stage / ".course-stage.json").write_text(json.dumps(["asset.bin"]), encoding="utf-8")
-        before = _build_inputs(fingerprint_stage)
-        timestamp = binary_asset.stat().st_mtime_ns
-        binary_asset.write_bytes(b"other")
-        os.utime(binary_asset, ns=(timestamp, timestamp))
-        after = _build_inputs(fingerprint_stage)
-        c.ok(before["asset.bin"] != after["asset.bin"],
-             "binary changes are detected when size and timestamp stay the same")
+        asset = stage / "asset.bin"
+        asset.write_bytes(b"first")
+        before = incremental.fingerprints(stage, ["asset.bin"])
+        timestamp = asset.stat().st_mtime_ns
+        asset.write_bytes(b"other")
+        os.utime(asset, ns=(timestamp, timestamp))
+        c.ok(incremental.fingerprints(stage, ["asset.bin"]) != before,
+             "a file that changed is noticed, also with the same size and time")
 
         site = stage / "_site"
         site.mkdir()
         (site / "index.html").write_text("site", encoding="utf-8")
-        inputs = {
-            "lesson.qmd": {"sha256": "old"},
-            "_course/theme.css": {"mtime": 1, "size": 20},
-        }
-        state = {
-            "version": BUILD_STATE_VERSION,
-            "course_tools_version": __version__,
-            "pdf": False,
-            "quarto_version": "Quarto 1.10.18",
-            "inputs": inputs,
-            "outputs": ["index.html"],
-        }
-        (stage / BUILD_STATE).write_text(json.dumps(state), encoding="utf-8")
+        settings = {"course_tools_version": "1.0.0", "quarto_version": "Quarto 1.10.18", "pdf": False}
+        pages = ["index.qmd", "lesson.qmd"]
+        inputs = {"index.qmd": {"sha256": "1"}, "lesson.qmd": {"sha256": "2"}, "_course/theme.css": {"sha256": "3"},
+                  "assets/part.qmd": {"sha256": "4"}}
+        warnings = {"lesson.qmd": ["warning: lesson.md: check 1: no option is marked as correct ([x])"]}
+        incremental.write_state(stage, inputs, settings, warnings)
+        state = incremental.read_state(stage)
 
-        pages, reason = _incremental_pages(stage, inputs, False, "Quarto 1.10.18")
-        c.ok(pages == [] and reason is None, "unchanged inputs need no render")
-        page_change = {**inputs, "lesson.qmd": {"sha256": "new"}}
-        pages, reason = _incremental_pages(stage, page_change, False, "Quarto 1.10.18")
-        c.ok(pages == ["lesson.qmd"] and reason is None, "changed pages can render incrementally")
-        asset_change = {**inputs, "_course/theme.css": {"mtime": 2, "size": 20}}
-        pages, reason = _incremental_pages(stage, asset_change, False, "Quarto 1.10.18")
-        c.ok(pages is None and reason is not None, "shared asset changes need a full render")
-        pages, reason = _incremental_pages(stage, {"lesson.qmd": inputs["lesson.qmd"]}, False, "Quarto 1.10.18")
-        c.ok(pages is None and reason is not None, "removed inputs need a full render")
-        pages, reason = _incremental_pages(stage, inputs, True, "Quarto 1.10.18")
-        c.ok(pages is None and reason is not None, "changing output formats needs a full render")
-        state["course_tools_version"] = "0.0.0"
-        (stage / BUILD_STATE).write_text(json.dumps(state), encoding="utf-8")
-        pages, reason = _incremental_pages(stage, inputs, False, "Quarto 1.10.18")
-        c.ok(pages is None and reason is not None, "changing course-tools versions needs a full render")
-        state["course_tools_version"] = __version__
-        (stage / BUILD_STATE).write_text(json.dumps(state), encoding="utf-8")
+        def plan(state=state, inputs=inputs, settings=settings):
+            return incremental.plan(stage, state, inputs, pages, settings)
+
+        c.ok(state is not None and state["outputs"] == ["index.html"] and state["warnings"] == warnings,
+             "the state keeps the files in _site and the warnings of each page", str(state))
+        c.ok(plan() == ([], None), "nothing changed: nothing is rendered", str(plan()))
+        c.ok(plan(inputs={**inputs, "lesson.qmd": {"sha256": "5"}}) == (["lesson.qmd"], None),
+             "a page changed: that page is rendered")
+        for what, changed in (("a style changed", {**inputs, "_course/theme.css": {"sha256": "5"}}),
+                              ("a .qmd file that is no page changed", {**inputs, "assets/part.qmd": {"sha256": "5"}}),
+                              ("a file was added", {**inputs, "images/new.png": {"sha256": "5"}}),
+                              ("a file was removed", {k: v for k, v in inputs.items() if k != "index.qmd"})):
+            c.ok(plan(inputs=changed)[0] is None, f"{what}: everything is rendered")
+        for key, value in (("pdf", True), ("quarto_version", "Quarto 1.11.0"), ("course_tools_version", "1.0.1")):
+            c.ok(plan(settings={**settings, key: value})[0] is None, f"another {key}: everything is rendered")
+        c.ok(plan(state={**state, "version": incremental.VERSION - 1})[0] is None
+             and plan(state={k: v for k, v in state.items() if k != "warnings"})[0] is None
+             and plan(state=None)[0] is None,
+             "no state, or one of another version or without warnings: everything is rendered")
         (site / "index.html").unlink()
-        pages, reason = _incremental_pages(stage, inputs, False, "Quarto 1.10.18")
-        c.ok(pages is None and reason is not None, "missing rendered output needs a full render")
+        c.ok(plan()[0] is None, "a file of _site is missing: everything is rendered")
+        incremental.forget(stage)
+        c.ok(incremental.read_state(stage) is None, "a state that is forgotten is gone")
+
+        page = incremental.page_of_warning
+        c.ok(page("warning: lesson.md: check 1: no option is marked as correct ([x])", stage, pages) == "lesson.qmd"
+             and page(f"warning: {stage / 'lesson.qmd'}: widget 2 was not checked by the build", stage, pages)
+             == "lesson.qmd"
+             and page("warning: other.md: x", stage, pages) is None and page("WARN: lesson.md: x", stage, pages) is None,
+             "a warning of the Lua filters belongs to the page it names")
+
+
+def check_incremental_build(c: Checks, course_cmd: list[str], course: Path, extra: list[str], first_log: str) -> None:
+    """Builds after the first: what they render, and that the site is the one a full render makes."""
+    c.section("Incremental builds")
+    dist, state = course / "dist", course / ".build" / incremental.STATE
+    full = course.parent / "dist-full"   # the site of the first build, also for check_build_after_preview
+    shutil.copytree(dist, full)
+    build_cmd = course_cmd + ["build", "--source", str(course), "--output", str(dist), "--site-url", SITE_URL] + extra
+
+    def build() -> tuple[int, str]:
+        result = run(build_cmd, cwd=course)
+        return result.returncode, ANSI.sub("", result.stdout)
+
+    code, log = build()
+    c.ok(code == 0 and "skipping Quarto render" in log, "a build without changes does not run Quarto", log.strip())
+    missing = sorted(set(page_warnings(first_log)) - set(page_warnings(log)))
+    c.ok(not missing and any("ce=" in w for w in page_warnings(log)),
+         "a build without changes repeats the warnings of the pages (of the Lua filters too)", "\n        ".join(missing))
+
+    # Two pages change; a key term's definition also changes the glossary.
+    lesson1 = course / "lessons" / "week_01" / "lesson1.md"
+    other = course / "lessons" / "week_02" / "lesson2.md"
+    originals = {p: p.read_bytes() for p in (lesson1, other)}
+    definition = "An endless loop in `main` that reads inputs"
+    untouched = {rel: (dist / rel).read_bytes() for rel in ("lessons/week_01/lesson2.html", "lessons/week_01/lesson2.pdf")
+                 if (dist / rel).is_file()}
+    changed = ("lessons/week_01/lesson1.qmd", "glossary/index.qmd", "lessons/week_02/lesson2.qmd")
+    try:
+        text = originals[lesson1].decode("utf-8")
+        lesson1.write_text(text.replace(definition, definition.replace("that", "that INCREMENTAL-TERM"))
+                           + "\n\nINCREMENTAL-PAGE\n", encoding="utf-8")
+        other.write_bytes(originals[other] + b"\n\nINCREMENTAL-OTHER\n")
+        code, log = build()
+        runs = [line.replace("\\", "/") for line in log.splitlines() if line.startswith("Running: ")]
+        c.ok(code == 0 and definition in text and "Rendering 3 changed page(s) only." in log and len(runs) == 1
+             and all(f"/.build/{rel}" in runs[0] for rel in changed),
+             "only the pages that changed are rendered, in one Quarto run (a key term: the glossary too)", log.strip())
+        c.ok("INCREMENTAL-PAGE" in (dist / "lessons/week_01/lesson1.html").read_text(encoding="utf-8")
+             and "INCREMENTAL-TERM" in (dist / "glossary/index.html").read_text(encoding="utf-8")
+             and "INCREMENTAL-OTHER" in (dist / "lessons/week_02/lesson2.html").read_text(encoding="utf-8")
+             and all((dist / rel).read_bytes() == data for rel, data in untouched.items()),
+             "the changed pages are new, the other pages keep their files")
+        rendered = course.parent / "dist-incremental"
+        shutil.copytree(dist, rendered)
+        state.unlink()
+        code, log = build()
+        differences = site_differences(rendered, dist)
+        c.ok(code == 0 and "Running full Quarto render" in log and not differences,
+             "the site is the same as after a full render (PDFs: the same files)", "\n        ".join(differences))
+    finally:
+        for path, data in originals.items():
+            path.write_bytes(data)
+    code, log = build()
+    differences = site_differences(full, dist)
+    c.ok(code == 0 and "Rendering 3 changed page(s) only." in log and not differences,
+         "undoing the changes renders those pages again: the site of the first build", "\n        ".join(differences))
+
+    # A render that fails, after a page that changed back would have been rendered.
+    originals = {p: p.read_bytes() for p in (lesson1, other)}
+    try:
+        lesson1.write_bytes(originals[lesson1] + b"\n\nINCREMENTAL-STALE\n")
+        other.write_bytes(originals[other] + b"\n\n{{< include missing-file.md >}}\n")
+        code, log = build()
+        c.ok(code != 0 and "error: Quarto failed" in log and not state.exists(),
+             "a render that fails leaves no state", "\n        ".join(log.strip().splitlines()[-5:]))
+    finally:
+        for path, data in originals.items():
+            path.write_bytes(data)
+    code, log = build()
+    differences = site_differences(full, dist)
+    c.ok(code == 0 and "Running full Quarto render" in log and not differences,
+         "after a render that failed, the next build renders everything", "\n        ".join(differences))
 
 
 def check_preview_stage(c: Checks, course_cmd: list[str], course: Path) -> None:
@@ -456,6 +518,24 @@ def check_preview_stage(c: Checks, course_cmd: list[str], course: Path) -> None:
     yaml = [e["yaml"] for e in data["blocks"].values() if "yaml" in e]
     c.ok(len(yaml) == 1 and yaml[0].startswith("title: SL-TITLE\ntask: SL-TASK\neditable: true"),
          "editable superloop blocks have their YAML in the preview", f"found {len(yaml)}")
+
+
+def check_build_after_preview(c: Checks, course_cmd: list[str], course: Path, html_only: bool) -> None:
+    """After check_preview_stage. `course preview` renders that stage into .build/_site: draft pages, editable widgets."""
+    c.section("A build after a preview")
+    build = course / ".build"
+    c.ok(not (build / incremental.STATE).exists(), "staging for a preview forgets the state of the last build")
+    # What `course preview` renders before it serves the site (without --pdf).
+    render = run([tools.quarto(), "render", str(build), "--to", "html"], env=tools.environment(pdf=False))
+    c.ok(render.returncode == 0 and (build / "_site" / "references" / "gallery.html").is_file(),
+         "the preview's site has the draft page", "\n        ".join(render.stdout.strip().splitlines()[-5:]))
+    result = run(course_cmd + ["build", "--source", str(course), "--output", str(course / "dist"), "--site-url", SITE_URL]
+                 + (["--html-only"] if html_only else []), cwd=course)
+    log = ANSI.sub("", result.stdout)
+    differences = site_differences(course.parent / "dist-full", course / "dist")
+    c.ok(result.returncode == 0 and "Running full Quarto render" in log and not differences,
+         "a build after a preview renders everything: no draft page, no editable widgets",
+         "\n        ".join(differences or log.strip().splitlines()[-5:]))
 
 
 # `course standalone`: the pages exported (as named on the command line), and the file each becomes.
@@ -1353,10 +1433,12 @@ def main() -> int:
     check_superloop_logic(c)
     check_slim_logic(c)
     check_menu_logic(c)
+    check_incremental_logic(c)
     if check_tools(c, course_cmd) and check_build(c, course_cmd, course, args.html_only):
         check_superloop_gcc(c, course)   # the blocks as the build read them (before `stage --preview`)
         check_site(c, course / "dist", args.html_only)
         check_preview_stage(c, course_cmd, course)
+        check_build_after_preview(c, course_cmd, course, args.html_only)
         check_template_command(c, course_cmd, course)
         check_standalone(c, course_cmd, course)
 

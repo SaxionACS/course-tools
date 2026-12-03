@@ -44,17 +44,20 @@ course repository ──► course stage ──► .build/ (Quarto project) ─�
      program runs there with its script, in the block's own sandboxed
      interpreter.
    - The sidebar is generated, organised by week.
-3. Quarto renders every page to HTML and, with Typst, to PDF on the first
-   build. Later builds render only pages whose staged content changed; a build
-   with no changes skips Quarto. Changes to shared assets or project settings,
-   removed files, or missing build state trigger a full render. The render
-   state is kept in `.build/`, so `course clean` makes the next build a full
-   render. The Lua filters in `src/course_tools/assets/filters` add the PDF
-   button, the slides box and the starter-files box, turn self-checks,
-   predictions and comparisons
+3. Quarto renders every page to HTML and, with Typst, to PDF. The Lua filters
+   in `src/course_tools/assets/filters` add the PDF button, the slides box
+   and the starter-files box, turn self-checks, predictions and comparisons
    into interactive blocks, add Compiler Explorer links, widgets, state
-   machines and superloop blocks, and
-   make links absolute in PDFs.
+   machines and superloop blocks, and make links absolute in PDFs.
+
+   After the first build, `course build` renders only what changed
+   (`incremental.py`): the pages whose staged file changed, in one Quarto
+   run, or nothing at all. When any other staged file changed (a style, an
+   image, `_quarto.yml`, the data of the widgets), a file was removed, or
+   course-tools, Quarto or the output formats changed, it renders everything,
+   as it does after `course preview` (which renders into the same `.build/`)
+   and after a render that failed or was stopped. The warnings of pages that
+   were not rendered again are repeated. `course clean` starts from scratch.
 4. The result in `dist/` is a static website, which the workflow publishes to
    GitHub Pages.
 
@@ -84,7 +87,7 @@ Then, in a course repository:
 ```bash
 course preview         # live preview on http://localhost:4200 (HTML only)
 course preview --pdf   # the same, with the PDFs (slower)
-course build           # website + PDFs in dist/
+course build           # website + PDFs in dist/ (later builds: only what changed)
 course standalone      # one page as a single HTML file for Brightspace, in standalone/ (a menu)
 course doctor          # check the installed tools
 course setup           # download the tools again after an update of course-tools

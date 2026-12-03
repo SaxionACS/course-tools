@@ -14,9 +14,44 @@ Every release from 1.11.1 on has **platform notes**:
   basis and has no CI; see "Syncing macOS" in [CLAUDE.md](CLAUDE.md).
 - **Windows** (from 2.1.0): the same, for native Windows. Best effort, no CI.
 
-## 2.16.1 (unreleased)
+## 2.17.0 (2026-12-03)
 
-Tests only: nothing changes for courses.
+Faster local builds: `course build` renders only what changed since its last
+build. Based on pull request #1 by robertdeg.
+
+- **Only the pages that changed.** The build keeps a state in `.build/`: a
+  SHA-256 of every staged file, the files Quarto wrote and the warnings of each
+  page. When only pages changed, Quarto renders just those, all in one run (it
+  takes a few seconds to start); when nothing changed, Quarto does not run at
+  all. A changed key term also changes the glossary, and so renders it too. In
+  the test course, a build after a change to one page takes 3 s instead of 18 s
+  (HTML only); with PDFs, 4 s instead of a minute.
+- **Everything, when anything else changed:** a style, a filter, an image or
+  another file, `info/*.yaml`, `_quarto.yml` (a page's title, a new page), the
+  data of the widgets, state machines or superloop blocks; also when a file was
+  removed, an output in `_site` is missing, or course-tools, Quarto or the
+  output formats (`--html-only`) are not those of the last build.
+- **After `course preview`**, which renders into the same `.build/_site` (with
+  draft pages and editable widgets), the next build renders everything: staging
+  for a preview forgets the state. So does a build before it runs Quarto, so
+  that a render that fails or is stopped is followed by a full one, also for
+  pages that were changed back in between.
+- **Warnings are repeated.** The warnings that the Lua filters give while
+  Quarto renders a page (Compiler Explorer settings, self-checks, predictions,
+  comparisons) are kept for each page and repeated at the end of a build that
+  did not render the page again, so a mistake is reported until it is fixed.
+  Quarto's own messages are not repeated.
+- `course clean` removes the state with `.build/`. The workflow on GitHub always
+  builds from scratch: it keeps no `.build/`.
+- **Checks.** `scripts/check.py` checks what is rendered for each kind of
+  change (`incremental.py`, standard library only, like the script), and builds
+  the test course again after changes: an unchanged build repeats the
+  warnings; three changed pages render in one Quarto run and give the same site
+  as a full render; undoing the changes gives the first build's site; after a
+  render that failed, and after a preview's render (draft page, editable
+  widgets), the next build renders everything.
+
+Tests (from the unreleased 2.16.1):
 
 - **The superloop parser against gcc.** `tests/superloop_gcc.js` has a fourth
   part: C as people write it, without the parentheses the random expressions
@@ -46,11 +81,16 @@ Platform notes:
 
 - **Dependencies:** none for courses. The Check workflow installs `clang`, for
   `tests/superloop_gcc.js`.
-- **Ubuntu / CI:** `scripts/check.py` passes on Ubuntu 24.04 (WSL), 257 checks,
-  with `CC=gcc-13` and clang 19.1.7; `tests/superloop_gcc.js` also with gcc
-  16.2.0, `-m32`, 4000 and 20 000 cases. The Check workflow: not run yet.
-- **macOS:** untested; tests only.
-- **Windows:** untested; tests only.
+- **Ubuntu / CI:** `scripts/check.py` passes on Ubuntu 24.04 (WSL), 283 checks,
+  with gcc 16.2.0 and clang 19.1.7, also `--html-only`; it runs with a
+  `python3` without PyYAML, as the script promises. The Check workflow has not
+  run yet.
+- **macOS:** untested. The build state is a JSON file in `.build/`; Quarto gets
+  the changed pages as several inputs of one `quarto render`.
+- **Windows:** untested. The build reads Quarto's error output through a pipe
+  (to keep the warnings) and passes it on as it comes; the Lua filters name a
+  page by its source or by `quarto.doc.input_file` (a Windows path), and both
+  forms are recognised.
 
 ## 2.16.0 (2026-11-18)
 

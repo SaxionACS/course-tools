@@ -11,6 +11,7 @@ what changed recently.
 | Path | What |
 |:--|:--|
 | `src/course_tools/cli.py` | the `course` command: `build`, `preview`, `standalone`, `stage` (`--preview`: as `course preview` stages), `clean`, `doctor` |
+| `src/course_tools/incremental.py` | `course build` renders only what changed since its last build: the state in `.build/.course-build-state.json` (fingerprints, outputs, each page's warnings), what to render, running Quarto (standard library only) |
 | `src/course_tools/standalone.py` | `course standalone`: one page as a single HTML file for Brightspace (`stage.Options.standalone`, a plain Quarto project in `.build-standalone/` with `embed-resources`), into `standalone/`; the menu's entries come from the sidebar |
 | `src/course_tools/slim.py` | `course standalone`: takes out of a page the CSS rules, fonts and scripts it cannot use (standard library only); `check.py` compares screenshots before and after |
 | `src/course_tools/menu.py` | the arrow-key menu of `course standalone` (termios / msvcrt, standard library only; `Menu` is tested without a terminal) |
@@ -114,6 +115,14 @@ what changed recently.
   `cli._rendered`): Quarto's preview fails silently when it re-renders several
   pages at once, from the second time on. Keep it that way unless a Quarto
   release fixes this (test: change two pages at once, twice, in a preview).
+- `course build` renders only the pages whose staged file changed, and
+  everything when any other staged file changed (`incremental.py`). So:
+  whatever a render reads must be in the stage, or a change to it goes
+  unnoticed; anything other than `course build` that writes into
+  `.build/_site` must call `incremental.forget` first, as staging for
+  `course preview` does; and a Lua filter's warning starts with
+  `warning: <page>: ` (the page's source name or `quarto.doc.input_file`),
+  so that the build can repeat it when the page is not rendered again.
 - The Quarto, PlantUML and Chrome Headless Shell versions are pinned in one
   place, `tools.py`, with the SHA-256 of the download for every platform
   (`check.py` checks that none is missing). The build uses only the copies
