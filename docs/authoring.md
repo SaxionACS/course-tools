@@ -36,6 +36,8 @@ exams/
 references/
   README.md                       optional introduction
   *.md, *.pdf
+.courseignore                     optional: what in the folders above is not published
+staff/, code/, ...                any other folder is yours: never published
 ```
 
 - **Weeks** are directories named `week_01`, `week_02`, … `week_10`, … (an
@@ -48,11 +50,80 @@ references/
   "Week 2: Stacks and queues" in the sidebar.
 - **Order:** pages are ordered by file name (`lecture2` before `lecture10`).
   To override this, add `order: 1` (2, 3, …) to the front matter.
-- **`private` directories** are never published, wherever they are: solutions,
-  exam answers, hidden tests. They are also left out of starter-file zips.
-  They are still in the git repository, so keep the repository private if
-  that matters.
-- Files and directories whose names start with `.` are ignored.
+- **Not published:** `private` directories, wherever they are (solutions, exam
+  answers, hidden tests), files and directories whose names start with `.`,
+  what `.courseignore` names, and every folder at the root other than those
+  above. See [What is published](#what-is-published).
+
+## What is published
+
+The website is made from the folders above only: `info/`, `lessons/`,
+`assignments/`, `slides/` (only the PDFs in `slides/week_NN/`), `exams/`,
+`references/`, `assets/` and `images/`, with `README.md` and the pictures and
+PDFs at the root of the repository. Of the files in these folders that are not
+pages, those that a page links to or shows are published.
+
+Never published:
+
+- **Other folders at the root**, such as `staff/` (instructions for teachers),
+  `code/` (software that scripts hand out), `scripts/` or `templates/`, and
+  the other files at the root, such as `AUTHORING.md`. Use them freely; `course
+  preview` does not even watch them.
+- **`private` directories**, wherever they are: solutions, exam answers,
+  hidden tests.
+- **Files and directories whose names start with `.`**.
+- **What `.courseignore` names** (below).
+
+The same goes for the starter-file zips, except that files whose names start
+with `.` are zipped (a starter project's `.gitignore` or `.clang-format`; not
+`.git`, `.vscode`, `.idea` or `.DS_Store`). All of this is still in the git
+repository, so keep the repository private if that matters.
+
+### .courseignore
+
+To keep more off the website, put a file named `.courseignore` at the root of
+the repository, with patterns as in a `.gitignore`:
+
+```gitignore
+# Notes for teachers, in any week
+staff/
+# One folder, from the root of the repository
+/lessons/week_03/demo/
+# Spreadsheets, except one
+*.xlsx
+!rubric.xlsx
+```
+
+- A line without a `/`, or with one only at the end, matches a name at any
+  depth: `staff/` is every folder named `staff`, `*.xlsx` every spreadsheet.
+- A line with a `/` at the start or in the middle is a path from the root of
+  the repository: `/lessons/week_03/demo/`, `assignments/*/tests/`.
+- A `/` at the end matches folders only. `*` and `?` match within one name,
+  `[abc]` and `[a-z]` one character, and `**` any number of folders:
+  `assignments/**/hidden_*.c`.
+- `!` publishes again what an earlier line took away; the last line that
+  matches counts. As in git, it cannot bring back anything in a folder that is
+  not published. Nor can it bring back a `private` directory or a name that
+  starts with `.`.
+- `#` starts a comment. Write `\#` and `\!` for names that start with them.
+- Patterns are case-sensitive, as in git: `Staff/` is not `staff/`.
+
+What `.courseignore` names is left out like a `private` directory: not on the
+website, not in the search index, not in starter-file zips. Only the
+`.courseignore` at the root is read; the build warns about one anywhere else.
+
+### Links to what is not published
+
+A link or a picture on a page that leads to a file that is not published would
+lead nowhere on the website. The build warns about it, with the reason:
+
+```
+warning: lessons/week_01/lecture2.md: links to staff/notes.md, which is not published (.courseignore, line 2: staff/)
+warning: lessons/week_01/lecture2.md: links to ../../code/main.c, which is not published (code/ is not one of the folders that the website is made from)
+```
+
+A picture that is not published also stops the build of the PDFs: Typst cannot
+find it (`error: file not found`). The warning above comes first and says why.
 
 ## Page titles
 
@@ -110,7 +181,8 @@ slides: false                # no slides box on this page
 Put the assignment in its own directory with an `index.md` and a `starter/`
 directory. The starter directory is zipped (as `week_NN-<name>.zip`) and a
 download box is added to the top of the assignment. Anything in a `private`
-directory, like a reference solution, stays out of the zip and the website.
+directory, like a reference solution, or named in `.courseignore`, stays out of
+the zip and the website (see [What is published](#what-is-published)).
 
 ## Generative AI in assignments
 

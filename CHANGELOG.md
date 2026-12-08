@@ -14,6 +14,61 @@ Every release from 1.11.1 on has **platform notes**:
   basis and has no CI; see "Syncing macOS" in [CLAUDE.md](CLAUDE.md).
 - **Windows** (from 2.1.0): the same, for native Windows. Best effort, no CI.
 
+## 2.18.0 (unreleased)
+
+More ways to keep things off the website than `private` folders.
+
+- **The course's own folders.** The website has always been made only from
+  `info/`, `lessons/`, `assignments/`, `slides/` (the lectures' PDFs),
+  `exams/`, `references/`, `assets/` and `images/`, with `README.md` and the
+  pictures and PDFs at the root. So any other folder at the root, such as
+  `staff/` (instructions for teachers) or `code/` (software that scripts hand
+  out), was never published, not even when a page linked to it. This is now
+  documented ("What is published" in `docs/authoring.md`) and checked.
+- **`.courseignore`.** A file at the root of a course with gitignore's patterns
+  and git's rules: `staff/` (a folder of that name at any depth),
+  `/lessons/week_03/demo/` (one folder), `*.xlsx`, and `!rubric.xlsx` to
+  publish again what an earlier line took away. What it names is left out like
+  a `private` folder: not on the website, not in the search index, not in
+  starter-file zips. A `!` line never brings back a `private` folder or a hidden
+  file. Only the `.courseignore` at the root is read; the build warns about one
+  elsewhere. Matching is case-sensitive, as in git (and as `private` is).
+- **Links to what is not published.** The build warns about a link or a picture
+  on a page that leads to a file that is not published (in a `private` folder,
+  hidden, named in `.courseignore`, in a folder at the root other than the
+  course's own, a draft page, a file in `slides/` other than a lecture's PDF),
+  with the reason, such as `(.courseignore, line 2: staff/)`. On the website
+  such a link leads nowhere; Quarto warns only about links to pages. A picture
+  that is not published still stops the PDF build (Typst: file not found), as
+  before; the warning now comes first and says why.
+- **`course preview` watches less:** only the files at the root, `.courseignore`
+  and the course's own folders (with `templates/`), without what is not
+  published. A large `code/` folder, or a script that builds in it, no longer
+  costs anything.
+- Hidden files at the root with a picture's or a PDF's name were staged; now
+  they are not, like every hidden file.
+- **Checks.** `scripts/check.py` checks the patterns against `git ls-files
+  --ignored` itself, on 300 random trees and `.courseignore` files each run
+  (`COURSEIGNORE_CASES`, `COURSEIGNORE_SEED`), and on cases with a byte order
+  mark and Windows line ends. The test course has a root `staff/` and `code/`,
+  a `.courseignore` (a folder at any depth, one from the root, `*.xlsx` with
+  `!keep.xlsx`, a starter file), links to all of them, and one in a stray
+  `.courseignore`; nothing of it may be published, and the warnings must be
+  there. A linked file that a new line of `.courseignore` takes off is gone
+  from the site after the next (incremental) build.
+
+Platform notes:
+
+- **Dependencies:** none.
+- **Ubuntu / CI:** `scripts/check.py` passes on Ubuntu 24.04 (WSL), 298 checks,
+  also `--html-only` (255); its new checks run with a `python3` without PyYAML.
+  The template stages as before, without warnings. The Check workflow has not
+  run yet.
+- **macOS:** untested. git's matching is case-sensitive here too
+  (`core.ignorecase` is turned off for the comparison with git).
+- **Windows:** untested. The names in the random trees are valid Windows names;
+  paths are compared with `/`.
+
 ## 2.17.0 (2026-12-03)
 
 Faster local builds: `course build` renders only what changed since its last

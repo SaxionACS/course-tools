@@ -21,8 +21,8 @@ Expected layout (all parts optional except ``info/general.yaml``)::
 
 Week directories are named ``week_01``, ``week_02``, ... (two or more digits).
 
-Any directory named ``private`` (at any depth) and any hidden file or directory
-is ignored completely.
+Folders named ``private`` (at any depth), hidden files and folders, and what
+the course's ``.courseignore`` names are ignored completely (publish.py).
 """
 
 from __future__ import annotations
@@ -34,24 +34,15 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
-from . import terms
+from . import publish, terms
 from .markdown import natural_key, pop_leading_h1, split_front_matter, title_from_name
 
 WEEK_DIR = re.compile(r"^week_(\d{2,})$")
-EXCLUDED_DIRS = {"private"}
 README_NAMES = ("README.md", "readme.md", "index.md")
 
 
 class CourseError(Exception):
     pass
-
-
-def is_ignored(path: Path, root: Path) -> bool:
-    """True for anything inside a ``private`` directory or hidden."""
-    for part in path.relative_to(root).parts:
-        if part in EXCLUDED_DIRS or part.startswith("."):
-            return True
-    return False
 
 
 @dataclass
@@ -103,6 +94,7 @@ class Course:
     reference_files: list[PurePosixPath]
     terms: list = field(default_factory=list)    # key terms of all pages (terms.Term)
     drafts: list[Path] = field(default_factory=list)   # sources of draft pages left out (draft: true)
+    rules: publish.Rules | None = None   # what is not published: private, hidden, .courseignore
 
     @property
     def title(self) -> str:
@@ -128,35 +120,35 @@ def read_page(src: Path, rel: PurePosixPath, kind: str, week: int | None = None)
     return Page(src=src, rel=rel, kind=kind, meta=meta, body=body, title=str(title), week=week)
 
 
-def _find_readme(directory: Path) -> Path | None:
+def _find_readme(directory: Path, rules: publish.Rules) -> Path | None:
     for name in README_NAMES:
         p = directory / name
-        if p.is_file():
+        if p.is_file() and not rules.ignored(p, False):
             return p
     return None
 
 
-def _md_files(directory: Path, root: Path) -> list[Path]:
-    if not directory.is_dir():
+def _md_files(directory: Path, rules: publish.Rules) -> list[Path]:
+    if not directory.is_dir() or rules.ignored(directory, True):
         return []
     return sorted(
         (p for p in directory.iterdir()
          if p.is_file() and p.suffix.lower() == ".md" and p.name not in README_NAMES
-         and not p.name.startswith("_") and not is_ignored(p, root)),
+         and not p.name.startswith("_") and not rules.ignored(p, False)),
         key=lambda p: natural_key(p.name),
     )
 
 
-def _week_dirs(parent: Path, root: Path) -> dict[int, Path]:
+def _week_dirs(parent: Path, rules: publish.Rules) -> dict[int, Path]:
     found: dict[int, Path] = {}
-    if parent.is_dir():
+    if parent.is_dir() and not rules.ignored(parent, True):
         for d in sorted(parent.iterdir()):
-            if not d.is_dir() or is_ignored(d, root):
+            if not d.is_dir() or rules.ignored(d, True):
                 continue
             m = WEEK_DIR.match(d.name)
             if not m:
                 if d.name.lower().startswith("week"):
-                    print(f"warning: ignoring {_rel(d, root)}: week directories are named week_01, week_02, ...",
+                    print(f"warning: ignoring {_rel(d, rules.root)}: week directories are named week_01, week_02, ...",
                           file=sys.stderr)
                 continue
             n = int(m.group(1))
@@ -185,13 +177,14 @@ def _load_yaml(path: Path) -> dict | None:
     return data
 
 
-def _attach_logbooks(assignments: list[Page], root: Path, week: int) -> list[Page]:
+def _attach_logbooks(assignments: list[Page], rules: publish.Rules, week: int) -> list[Page]:
     """Turn the files named in the assignments' `logbook` front matter into logbooks.
 
     A logbook is a Markdown file that students download and fill in. It is
     removed from `assignments` (it is not an assignment itself) and returned
     as a page of kind "logbook", attached to its assignment.
     """
+    root = rules.root
     by_src = {p.src.resolve(): p for p in assignments if p.src is not None}
     logbooks: dict[Path, Page] = {}
     for page in list(assignments):
@@ -205,9 +198,9 @@ def _attach_logbooks(assignments: list[Page], root: Path, week: int) -> list[Pag
                 print(f"warning: {where}: logbook {ref} is not a Markdown file next to the assignment",
                       file=sys.stderr)
                 continue
-            if not path.is_relative_to(root) or is_ignored(path, root):
-                print(f"warning: {where}: logbook {ref} is outside the course or in a private directory",
-                      file=sys.stderr)
+            if not path.is_relative_to(root) or rules.ignored(path, False):
+                print(f"warning: {where}: logbook {ref} is outside the course or not published "
+                      "(private, hidden or in .courseignore)", file=sys.stderr)
                 continue
             if path not in logbooks:
                 logbook = by_src.get(path)
@@ -235,6 +228,10 @@ def scan(root: Path, drafts: bool = False) -> Course:
     are left out, unless `drafts` (for `course preview`)."""
     root = root.resolve()
     left_out: list[Path] = []
+    try:
+        rules = publish.Rules.load(root)
+    except ValueError as e:
+        raise CourseError(str(e)) from None
 
     def published(pages: list[Page]) -> list[Page]:
         if drafts:
@@ -252,15 +249,15 @@ def scan(root: Path, drafts: bool = False) -> Course:
                 genai, genai_file = _load_yaml(p), p
 
     home = None
-    readme = _find_readme(root)
+    readme = _find_readme(root, rules)
     if readme:
         home = read_page(readme, PurePosixPath("index.qmd"), "home")
 
-    info_pages = published([read_page(p, _qmd(_rel(p, root)), "info") for p in _md_files(root / "info", root)])
+    info_pages = published([read_page(p, _qmd(_rel(p, root)), "info") for p in _md_files(root / "info", rules)])
 
-    lesson_weeks = _week_dirs(root / "lessons", root)
-    assignment_weeks = _week_dirs(root / "assignments", root)
-    slide_weeks = _week_dirs(root / "slides", root)
+    lesson_weeks = _week_dirs(root / "lessons", rules)
+    assignment_weeks = _week_dirs(root / "assignments", rules)
+    slide_weeks = _week_dirs(root / "slides", rules)
 
     weeks = []
     for n in sorted(set(lesson_weeks) | set(assignment_weeks) | set(slide_weeks)):
@@ -270,18 +267,18 @@ def scan(root: Path, drafts: bool = False) -> Course:
         slide_pdfs = {}
         if sdir:
             for p in sorted(sdir.iterdir(), key=lambda p: natural_key(p.name)):
-                if p.is_file() and p.suffix.lower() == ".pdf" and not is_ignored(p, root):
+                if p.is_file() and p.suffix.lower() == ".pdf" and not rules.ignored(p, False):
                     slide_pdfs[p.stem] = _rel(p, root)
             week.slides = list(slide_pdfs.values())
 
         ldir = lesson_weeks.get(n)
         if ldir:
-            r = _find_readme(ldir)
+            r = _find_readme(ldir, rules)
             if r:
                 week.overview = read_page(r, _qmd(_rel(r, root)), "week", n)
                 week.label = _week_label(n, week.overview.meta.get("title") or week.overview.title)
                 week.overview.title = week.label
-            for p in _md_files(ldir, root):
+            for p in _md_files(ldir, rules):
                 page = read_page(p, _qmd(_rel(p, root)), "lecture", n)
                 wanted = page.meta.get("slides", p.stem)
                 if wanted is not False:
@@ -291,25 +288,25 @@ def scan(root: Path, drafts: bool = False) -> Course:
 
         adir = assignment_weeks.get(n)
         if adir:
-            r = _find_readme(adir)
+            r = _find_readme(adir, rules)
             if r:
                 week.assignments_overview = read_page(r, _qmd(_rel(r, root)), "assignments", n)
                 if week.assignments_overview.title == title_from_name(adir.name):
                     week.assignments_overview.title = "Assignments"
-            for p in _md_files(adir, root):
+            for p in _md_files(adir, rules):
                 week.assignments.append(read_page(p, _qmd(_rel(p, root)), "assignment", n))
             for d in sorted(adir.iterdir(), key=lambda p: natural_key(p.name)):
-                if not d.is_dir() or is_ignored(d, root):
+                if not d.is_dir() or rules.ignored(d, True):
                     continue
-                r = _find_readme(d)
+                r = _find_readme(d, rules)
                 if r:
                     page = read_page(r, _qmd(_rel(r, root)), "assignment", n)
                     starter = d / "starter"
-                    if starter.is_dir():
+                    if starter.is_dir() and not rules.ignored(starter, True):
                         page.starter_dir = starter
                     week.assignments.append(page)
             week.assignments = published(week.assignments)
-            week.logbooks = _attach_logbooks(week.assignments, root, n)
+            week.logbooks = _attach_logbooks(week.assignments, rules, n)
 
         week.lectures = published(week.lectures)
         week.lectures.sort(key=lambda p: p.order)
@@ -322,10 +319,10 @@ def scan(root: Path, drafts: bool = False) -> Course:
     def section(name: str, kind: str):
         d = root / name
         overview = None
-        r = _find_readme(d) if d.is_dir() else None
+        r = _find_readme(d, rules) if d.is_dir() and not rules.ignored(d, True) else None
         if r:
             overview = read_page(r, _qmd(_rel(r, root)), "section")
-        pages = published([read_page(p, _qmd(_rel(p, root)), kind) for p in _md_files(d, root)])
+        pages = published([read_page(p, _qmd(_rel(p, root)), kind) for p in _md_files(d, rules)])
         pages.sort(key=lambda p: p.order)
         return overview, pages
 
@@ -333,17 +330,17 @@ def scan(root: Path, drafts: bool = False) -> Course:
     references_overview, references = section("references", "reference")
     ref_dir = root / "references"
     reference_files = []
-    if ref_dir.is_dir():
+    if ref_dir.is_dir() and not rules.ignored(ref_dir, True):
         reference_files = [
             _rel(p, root) for p in sorted(ref_dir.iterdir(), key=lambda p: natural_key(p.name))
-            if p.is_file() and p.suffix.lower() == ".pdf" and not is_ignored(p, root)
+            if p.is_file() and p.suffix.lower() == ".pdf" and not rules.ignored(p, False)
         ]
 
     course = Course(
         root=root, general=general, assessment=assessment, genai=genai, genai_file=genai_file, home=home, info_pages=info_pages,
         weeks=weeks, exams_overview=exams_overview, exams=exams,
         references_overview=references_overview, references=references,
-        reference_files=reference_files, drafts=left_out,
+        reference_files=reference_files, drafts=left_out, rules=rules,
     )
     course.terms = terms.collect((p, _rel(p.src, root)) for p in course.pages() if p.src is not None)
     return course

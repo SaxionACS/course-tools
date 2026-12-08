@@ -1,0 +1,8 @@
+# Not published, besides `private` folders and hidden files (scripts/check.py)
+staff/
+/lessons/week_01/demo/
+*.xlsx
+!keep.xlsx
+solution.c
+# `!` cannot publish a private folder again
+!private/

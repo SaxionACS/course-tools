@@ -17,6 +17,7 @@ import re
 import shutil
 import stat
 import sys
+import urllib.parse
 import zipfile
 from dataclasses import dataclass
 from importlib import resources
@@ -24,15 +25,17 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
-from . import compiler_explorer, genai, history, info, outcomes, statemachine, superloop, templates, terms, widgets
-from .course import Course, Page, Week, is_ignored
-from .markdown import join_front_matter, natural_key, rewrite_fences, separate_thematic_breaks, split_front_matter
+from . import compiler_explorer, genai, history, info, outcomes, publish, statemachine, superloop, templates, terms, widgets
+from .course import Course, Page, Week
+from .markdown import join_front_matter, links, natural_key, rewrite_fences, separate_thematic_breaks, split_front_matter
 
 ASSETS_DIR = "_course"            # theme, filters and Typst includes inside the stage
 MANIFEST = ".course-stage.json"   # files written by the stager (for cleanup)
-COPIED_DIRS = ("info", "lessons", "assignments", "exams", "references", "assets", "images")
+# Copied whole (without what is not published); of slides/, only the lectures' PDFs.
+COPIED_DIRS = tuple(d for d in publish.CONTENT_DIRS if d != "slides")
 ROOT_FILE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".pdf"}
-ZIP_SKIP = {".git", ".DS_Store", "__pycache__", ".idea", ".vscode", "private"}
+# Never in a starter zip; nor is anything that is not published, but other hidden files are (.gitignore, ...).
+ZIP_SKIP = {".git", ".DS_Store", "__pycache__", ".idea", ".vscode"}
 # Pandoc Markdown, plus what GitHub allows too: a list directly after a line of text.
 MARKDOWN_READER = "markdown+lists_without_preceding_blankline"
 # At the top of a draft page (draft: true), which only `course preview` shows.
@@ -60,21 +63,19 @@ def _rel_link(from_page: PurePosixPath, target: PurePosixPath) -> str:
     return posixpath.relpath(str(target), str(from_page.parent))
 
 
-def _zip_bytes(directory: Path, top: str) -> bytes:
-    """Zip a directory deterministically (stable bytes for unchanged input)."""
+def _zip_bytes(directory: Path, top: str, rules: publish.Rules) -> bytes:
+    """Zip a directory deterministically (stable bytes for unchanged input), without what is not
+    published (`private`, .courseignore); hidden files are zipped, except those in ZIP_SKIP."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for dirpath, dirnames, filenames in os.walk(directory):
-            dirnames[:] = sorted(d for d in dirnames if d not in ZIP_SKIP)
-            for name in sorted(filenames):
-                if name in ZIP_SKIP or name.endswith(".pyc"):
-                    continue
-                path = Path(dirpath) / name
-                arcname = f"{top}/{path.relative_to(directory).as_posix()}"
-                zi = zipfile.ZipInfo(arcname, date_time=(1980, 1, 1, 0, 0, 0))
-                zi.external_attr = (stat.S_IMODE(path.stat().st_mode) | stat.S_IFREG) << 16
-                zi.compress_type = zipfile.ZIP_DEFLATED
-                zf.writestr(zi, path.read_bytes())
+        for path in rules.walk(directory, hidden=False, skip=ZIP_SKIP):
+            if path.name.endswith(".pyc"):
+                continue
+            arcname = f"{top}/{path.relative_to(directory).as_posix()}"
+            zi = zipfile.ZipInfo(arcname, date_time=(1980, 1, 1, 0, 0, 0))
+            zi.external_attr = (stat.S_IMODE(path.stat().st_mode) | stat.S_IFREG) << 16
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(zi, path.read_bytes())
     return buf.getvalue()
 
 
@@ -111,20 +112,20 @@ def desired_files(course: Course, opts: Options) -> dict[str, bytes | Path]:
     files: dict[str, bytes | Path] = {}
     root = course.root
 
-    # 1. Plain files (images, data, ...) from the content directories.
+    # 1. Plain files (images, data, ...) from the content directories; nothing that is not published.
+    rules = course.rules or publish.Rules.load(root)
+    strays: list[Path] = []
     for d in COPIED_DIRS:
         base = root / d
-        if not base.is_dir():
+        if not base.is_dir() or rules.ignored(base, True):
             continue
-        for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = [n for n in dirnames if n not in ("private",) and not n.startswith(".")]
-            for name in filenames:
-                p = Path(dirpath) / name
-                if name.startswith(".") or is_ignored(p, root):
-                    continue
-                files[p.relative_to(root).as_posix()] = p
-    for p in root.iterdir():
-        if p.is_file() and p.suffix.lower() in ROOT_FILE_EXTS:
+        for p in rules.walk(base, strays=strays):
+            files[p.relative_to(root).as_posix()] = p
+    for p in strays:
+        print(f"warning: {p.relative_to(root).as_posix()} is not read: only the {publish.IGNORE_FILE} "
+              "at the root of the course is", file=sys.stderr)
+    for p in sorted(root.iterdir()):
+        if p.is_file() and p.suffix.lower() in ROOT_FILE_EXTS and not rules.ignored(p, False):
             files[p.name] = p
     for p in course.drafts:   # draft pages are not published, not even as Markdown
         files.pop(p.relative_to(root).as_posix(), None)
@@ -170,7 +171,7 @@ def desired_files(course: Course, opts: Options) -> dict[str, bytes | Path]:
             week_dir = page.starter_dir.parent.parent.name
             zip_name = f"{week_dir}-{page.starter_dir.parent.name}.zip"
             zip_rel = page.rel.parent / zip_name
-            files[str(zip_rel)] = _zip_bytes(page.starter_dir, zip_name[:-4])
+            files[str(zip_rel)] = _zip_bytes(page.starter_dir, zip_name[:-4], rules)
             extra["starter"] = zip_name
         if page.logbooks and not opts.standalone:
             extra["logbooks"] = [
@@ -256,7 +257,69 @@ def desired_files(course: Course, opts: Options) -> dict[str, bytes | Path]:
     files["_quarto.yml"] = yaml.safe_dump(
         quarto_config(course, opts), sort_keys=False, allow_unicode=True, width=1000
     ).encode("utf-8")
+    _warn_unpublished_links(course, files, rules)
     return files
+
+
+_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+
+
+def _local_target(target: str) -> str | None:
+    """The file a link or picture of a page points to, relative to the page; None for a web
+    address, an anchor on the page, a path from the site's root or a shortcode."""
+    target = target.strip()
+    if target.startswith("<") and target.endswith(">"):
+        target = target[1:-1].strip()
+    if not target or target.startswith(("#", "/", "\\")) or _SCHEME.match(target) or "{{" in target:
+        return None
+    return urllib.parse.unquote(target.split("#", 1)[0].split("?", 1)[0]) or None
+
+
+def _why_unpublished(rel: str, rules: publish.Rules, draft: bool) -> str:
+    """Why a file of the course (relative to its root) that is not staged is not published."""
+    why = rules.why(rel)
+    if why == "private":
+        return "it is in a `private` folder"
+    if why == "hidden":
+        return "it is hidden: its name, or a folder's, starts with `.`"
+    if why:
+        return why     # .courseignore, line N: pattern
+    if draft:
+        return "it is a draft page, with `draft: true`"
+    first = rel.split("/", 1)[0]
+    if "/" not in rel:
+        return "of the files at the root, only README.md, pictures and PDFs are published"
+    if first not in publish.CONTENT_DIRS:
+        return f"{first}/ is not one of the folders that the website is made from"
+    if first == "slides":
+        return "of slides/, only the PDFs in slides/week_NN/ are published"
+    return "it is not part of the website"
+
+
+def _warn_unpublished_links(course: Course, files: dict, rules: publish.Rules) -> None:
+    """Warn about links and pictures of pages that point to a file of the course that is not
+    published: on the website, they would lead nowhere."""
+    root = course.root
+    pages = {p.src for p in course.pages() if p.src is not None}
+    drafts = set(course.drafts)
+    for page in course.pages():
+        if page.src is None:
+            continue
+        source = page.src.relative_to(root).as_posix()
+        seen = set()
+        for kind, written in links(page.body):
+            target = _local_target(written)
+            if target is None or (kind, target) in seen:
+                continue
+            seen.add((kind, target))
+            path = Path(os.path.normpath(page.src.parent / target))
+            if not path.is_file() or not path.is_relative_to(root) or path in pages:
+                continue
+            rel = path.relative_to(root).as_posix()
+            if rel in files:
+                continue
+            print(f"warning: {source}: {kind} {target}, which is not published "
+                  f"({_why_unpublished(rel, rules, path in drafts)})", file=sys.stderr)
 
 
 def generated_pages(course: Course) -> list[str]:

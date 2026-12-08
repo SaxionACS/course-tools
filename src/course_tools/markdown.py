@@ -133,6 +133,53 @@ def separate_thematic_breaks(body: str) -> str:
     return "".join(out)
 
 
+# Links and pictures: [text](target), ![alt](target), reference definitions, src= and href= in HTML.
+_INLINE_LINK = re.compile(r"(!?)\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\]\(\s*(<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))+)")
+_REFERENCE = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*(<[^<>\n]*>|\S+)", re.M)
+_TAG = re.compile(r"<([A-Za-z][\w-]*)\b([^<>]*)>")
+_URL_ATTR = re.compile(r"""\b(src|href)\s*=\s*("[^"]*"|'[^']*'|[^\s"'<>]+)""", re.I)
+_CODE_SPAN = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)", re.S)
+_COMMENT = re.compile(r"<!--.*?-->", re.S)
+
+
+def _without_code(body: str) -> str:
+    """The Markdown without code blocks, code spans and HTML comments (lines kept)."""
+    out = []
+    open_fence = None
+    for line in body.splitlines(keepends=True):
+        m = _FENCE.match(line.rstrip("\r\n"))
+        if open_fence is None:
+            if m:
+                open_fence = m.group("fence")
+                out.append("\n")
+            else:
+                out.append(line)
+        else:
+            if m and not m.group("info") and m.group("fence")[0] == open_fence[0] \
+                    and len(m.group("fence")) >= len(open_fence):
+                open_fence = None
+            out.append("\n")
+    text = _COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), "".join(out))
+    return _CODE_SPAN.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+
+
+def links(body: str) -> list[tuple[str, str]]:
+    """The targets of a page's links and pictures, outside code, in order:
+    ("links to" or "shows", target as written)."""
+    text = _without_code(body)
+    found = []
+    for m in _INLINE_LINK.finditer(text):
+        found.append((m.start(), "shows" if m.group(1) else "links to", m.group(2)))
+    for m in _REFERENCE.finditer(text):
+        found.append((m.start(), "links to", m.group(1)))
+    for tag in _TAG.finditer(text):
+        for attr in _URL_ATTR.finditer(tag.group(2)):
+            kind = "links to" if attr.group(1).lower() == "href" else "shows"
+            value = attr.group(2)
+            found.append((tag.start(), kind, value[1:-1] if value[:1] in "\"'" else value))
+    return [(kind, target) for _, kind, target in sorted(found, key=lambda f: f[0])]
+
+
 def pop_leading_h1(body: str) -> tuple[str | None, str]:
     """If the body starts with a level-1 ATX heading, remove it and return its text."""
     lines = body.splitlines(keepends=True)

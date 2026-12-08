@@ -8,7 +8,8 @@
 The test course is copied to a temporary directory and committed there with a
 fixed author and date, so that the page footers are predictable. Then `course
 doctor`, `course build` and `course stage` run, and the output in dist/ is
-checked: pages, PDFs, links, private files, zips, footers and the build log.
+checked: pages, PDFs, links, private files and what .courseignore keeps off the
+site, zips, footers and the build log.
 The state machines of the test course are also run in Chrome Headless Shell
 (from `course setup`).
 
@@ -35,6 +36,7 @@ import html as htmllib
 import io
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -48,11 +50,11 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
-from course_tools import incremental, info, menu, slim, tools  # noqa: E402  (standard library only, like this script)
+from course_tools import incremental, info, menu, publish, slim, tools  # noqa: E402  (standard library only, like this script)
 
 COURSE = REPO / "tests" / "course"
 SITE_URL = "https://example.org/check/"
-SECRET = "SECRET-PRIVATE-TOKEN"     # in every private file of the test course
+SECRET = "SECRET-PRIVATE-TOKEN"     # in every file of the test course that must not be published
 AUTHOR = "Check Author"
 DATE = "2026-01-05T10:00:00+01:00"
 FOOTER = ("Added on 5 January 2026.", "Last changed on 5 January 2026 at 10:00 by Check Author.")
@@ -97,10 +99,32 @@ SUPERLOOP_MESSAGES = (
     'warning: lessons/week_02/lesson5.md: superloop 8: "flavour" is not a setting of a superloop block',
     "warning: lessons/week_02/lesson5.md: superloop 9: the YAML cannot be read: ",
 )
+# What is not published (.courseignore, other root folders, private, drafts): the warnings it causes.
+PUBLISH_MESSAGES = (
+    "warning: lessons/week_01/.courseignore is not read: only the .courseignore at the root of the course is",
+    "warning: lessons/week_01/lesson2.md: links to staff/notes.md, which is not published "
+    "(.courseignore, line 2: staff/)",
+    "warning: lessons/week_01/lesson2.md: links to ../../code/main.c, which is not published "
+    "(code/ is not one of the folders that the website is made from)",
+    "warning: lessons/week_01/lesson2.md: links to demo/run.c, which is not published "
+    "(.courseignore, line 3: /lessons/week_01/demo/)",
+    "warning: lessons/week_01/lesson2.md: links to ../../references/grades.xlsx, which is not published "
+    "(.courseignore, line 4: *.xlsx)",
+    "warning: lessons/week_01/lesson2.md: links to private/secret.md, which is not published "
+    "(it is in a `private` folder)",
+    "warning: lessons/week_01/lesson2.md: links to ../../references/gallery.md, which is not published "
+    "(it is a draft page, with `draft: true`)",
+    "warning: lessons/week_01/lesson2.md: shows staff/diagram.svg, which is not published "
+    "(.courseignore, line 2: staff/)",
+)
 # Other lines that look like a warning or an error fail the check, except these.
-ALLOWED_MESSAGES = REQUIRED_MESSAGES + WIDGET_MESSAGES + STATEMACHINE_MESSAGES + SUPERLOOP_MESSAGES + (
+ALLOWED_MESSAGES = REQUIRED_MESSAGES + WIDGET_MESSAGES + STATEMACHINE_MESSAGES + SUPERLOOP_MESSAGES + PUBLISH_MESSAGES + (
     # Quarto, for tabsets in Typst (shown one after the other in the PDF).
     "Warning: couldn't recognize format, using default tabset rendering",
+    # Quarto, for the links to pages that are not published (lessons/week_01/lesson2.md).
+    "Unable to resolve link target: lessons/week_01/staff/notes.md",
+    "Unable to resolve link target: lessons/week_01/private/secret.md",
+    "Unable to resolve link target: references/gallery.md",
 )
 PROBLEM = re.compile(r"warn|error|fail|exception|traceback", re.IGNORECASE)
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -123,7 +147,7 @@ FILES = [
     "assignments/week_01/assignment2/week_01-assignment2.zip",
     "slides/week_01/lesson1.pdf", "references/datasheet.pdf",
     "lessons/week_01/images/figure.svg", "search.json",
-    "glossary/review.html",
+    "glossary/review.html", "references/keep.xlsx",
 ]
 
 
@@ -330,6 +354,9 @@ def check_build(c: Checks, course_cmd: list[str], course: Path, html_only: bool)
     missing = [m for m in STATEMACHINE_MESSAGES if not any(line.startswith(m) for line in lines)]
     c.ok(not missing, "state machines with mistakes are reported, with the page and the machine's number",
          "\n        ".join(missing))
+    missing = [m for m in PUBLISH_MESSAGES if m not in lines]
+    c.ok(not missing, "links to files that are not published are reported, with the reason; and a .courseignore "
+         "that is not read", "\n        ".join(missing))
 
     # A second stage with the same options must not change any file.
     stage = run(course_cmd + ["stage", "--source", str(course), "--site-url", SITE_URL] + extra, cwd=course)
@@ -422,6 +449,128 @@ def check_incremental_logic(c: Checks) -> None:
              and page("warning: other.md: x", stage, pages) is None and page("WARN: lesson.md: x", stage, pages) is None,
              "a warning of the Lua filters belongs to the page it names")
 
+def check_publish_logic(c: Checks) -> None:
+    c.section("What is not published: private, hidden, .courseignore (publish.py)")
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        lines = ["# comment", "staff/", "/code/", "*.xlsx", "!keep.xlsx", "docs/**/draft", "old/", "!old/keep.md",
+                 "!private/", "!.hidden", "notes.txt   ", "\\#hash", "lessons/week_0[1-3]/*.pptx", "\\!bang"]
+        # with a byte order mark and Windows line ends, as an editor on Windows may write it
+        (root / publish.IGNORE_FILE).write_bytes(b"\xef\xbb\xbf" + "\r\n".join(lines).encode("utf-8") + b"\r\n")
+        rules = publish.Rules.load(root)
+        line = {text.strip(): f".courseignore, line {n}: {text.strip()}" for n, text in enumerate(lines, 1)}
+        cases = (
+            ("staff", True, line["staff/"]),                                   # a folder of that name ...
+            ("lessons/week_01/staff/notes.md", False, line["staff/"]),          # ... anywhere
+            ("lessons/staff", False, None),                                     # a file is no folder
+            ("code/main.c", False, line["/code/"]),                             # from the root ...
+            ("lessons/code/main.c", False, None),                               # ... only
+            ("references/grades.xlsx", False, line["*.xlsx"]),
+            ("references/keep.xlsx", False, None),                              # published again
+            ("docs/draft", True, line["docs/**/draft"]),
+            ("docs/a/b/draft/x.md", False, line["docs/**/draft"]),
+            ("old/keep.md", False, line["old/"]),                               # its folder is not published
+            ("lessons/private/answers.md", False, "private"),                  # `!private/` changes nothing
+            ("private", False, "private"),
+            ("lessons/.hidden", False, "hidden"),                               # nor does `!.hidden`
+            ("lessons/notes.txt", False, line["notes.txt"]),                    # trailing spaces do not count
+            ("lessons/#hash", False, line["\\#hash"]),
+            ("lessons/!bang", False, line["\\!bang"]),
+            ("lessons/week_02/lecture.pptx", False, line["lessons/week_0[1-3]/*.pptx"]),
+            ("lessons/week_04/lecture.pptx", False, None),
+            ("lessons/week_01/lesson1.md", False, None),
+        )
+        wrong = [f"{rel}: {rules.why(rel, is_dir)!r}, not {expected!r}" for rel, is_dir, expected in cases
+                 if rules.why(rel, is_dir) != expected]
+        c.ok(not wrong, "gitignore's patterns, with a byte order mark and Windows line ends; `!` cannot bring back "
+             "a private or hidden file, or one in a folder that is not published", "\n        ".join(wrong))
+        c.ok(rules.why(".github/x.yml", False, hidden=False) is None and rules.why("x/.env", False, hidden=False) is None
+             and rules.why("x/private/a", False, hidden=False) == "private",
+             "hidden files may be published where they must (starter zips), private folders never")
+        c.ok(publish.Rules.load(root / "nothing").patterns == [], "a course without .courseignore")
+        c.ok(all(p.regex is None for p in publish.parse("a[b\nx\\\n[[:nope:]]\n")),
+             "patterns that match nothing, as in git: `[` not closed, a `\\` at the end, an unknown class")
+
+        for rel in ("lessons/week_01/lesson1.md", "lessons/week_01/staff/notes.md", "lessons/week_01/private/a.md",
+                    "lessons/week_01/.x/a.md", "lessons/week_01/sub/.courseignore", "code/big/file.c",
+                    "staff/README.md", "templates/genAI/x.md", "README.md", "TODO.md"):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("x", encoding="utf-8")
+        strays: list[Path] = []
+        walked = [p.relative_to(root).as_posix() for p in rules.walk(root / "lessons", strays=strays)]
+        c.ok(walked == ["lessons/week_01/lesson1.md"] and strays == [root / "lessons/week_01/sub/.courseignore"],
+             "walking a folder leaves out what is not published, and finds a .courseignore that is not read",
+             f"{walked}, {strays}")
+
+        snap = publish.watched(root, also=("templates",))
+        c.ok(sorted(Path(p).relative_to(root).as_posix() for p in snap)
+             == [".courseignore", "README.md", "TODO.md", "lessons/week_01/lesson1.md", "templates/genAI/x.md"],
+             "course preview watches the course's folders, templates/, the files at the root and .courseignore, "
+             "nothing that is not published", str(sorted(snap)))
+
+        def changes(rel: str) -> bool:
+            before = publish.watched(root, also=("templates",))
+            (root / rel).write_text((root / rel).read_text(encoding="utf-8") + "x", encoding="utf-8")
+            return publish.watched(root, also=("templates",)) != before
+        c.ok(changes("lessons/week_01/lesson1.md") and changes(publish.IGNORE_FILE)
+             and not changes("code/big/file.c") and not changes("lessons/week_01/staff/notes.md"),
+             "course preview stages again when a page or .courseignore changes, not for code/ or staff/")
+
+
+# File and folder names (also on Windows) and pattern pieces of the random .courseignore files.
+GIT_NAMES = ("[", "a]b", "a", "b", "ab", "a.c", "b.c", "x.txt", "foo", "bar", "[x]", "#h", "!b", "s p", "a-b", "A",
+             "]", "-", "foo.c")
+GIT_PIECES = ("a", "b", "c", "x", "foo", "bar", ".", "-", "#", "!", " ", "A", "*", "*", "?", "**", "[ab]", "[!a]",
+              "[^b]", "[a-c]", "[[:alpha:]]", "[[:digit:]]", "[]x]", "[x", "[c-a]", "\\*", "\\[", "\\!", "\\#",
+              "\\ ", "/", "/", "/", "**/", "/**", "/**/", "\\", "[[:foo:]]", "[[:alpha]", "[a-]", "[-a]", "[\\]]",
+              "[a\\-c]", "a**", "**b", "[/]", "\\/", "***", "[[]", "[!]]", "[[:]", "[a-\\c]", "**\\/")
+
+
+def check_courseignore_git(c: Checks) -> None:
+    """publish.py against git itself: random trees and .courseignore files, compared with what
+    `git ls-files --ignored` says (case-sensitive, without the user's settings)."""
+    c.section("What is not published: .courseignore against git")
+    if not shutil.which("git"):
+        c.skip(".courseignore against git", "git not found")
+        return
+    cases = int(os.environ.get("COURSEIGNORE_CASES", "300"))
+    seed = int(os.environ.get("COURSEIGNORE_SEED") or int.from_bytes(os.urandom(4), "big"))
+    rnd = random.Random(seed)
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    git = ["git", "-c", "core.ignorecase=false", "-c", "core.quotepath=false"]
+    differ = []
+    with tempfile.TemporaryDirectory() as temporary:
+        for case in range(cases):
+            root = Path(temporary) / str(case)
+            files = {"/".join(rnd.choice(GIT_NAMES) for _ in range(rnd.choice((1, 1, 2, 2, 3, 4)))) for _ in range(60)}
+            while clash := files & {f.rsplit("/", i)[0] for f in files for i in range(1, f.count("/") + 1)}:
+                files -= clash    # a path is a file or a folder
+            for rel in files:
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("x", encoding="utf-8")
+            lines = []
+            for _ in range(rnd.randint(1, 5)):
+                line = "".join(rnd.choice(GIT_PIECES) for _ in range(rnd.randint(1, 4)))
+                line = ("!" if rnd.random() < 0.25 else "") + ("/" if rnd.random() < 0.2 else "") + line
+                lines.append(line + ("/" if rnd.random() < 0.2 else "") + (rnd.choice(("  ", "\\ ", " \\ "))
+                                                                            if rnd.random() < 0.1 else ""))
+            (root / publish.IGNORE_FILE).write_text("\n".join(lines) + "\n", encoding="utf-8")
+            if run(git + ["init", "-q"], cwd=root, env=env).returncode != 0:
+                c.skip(".courseignore against git", "git init failed")
+                return
+            out = subprocess.run(git + ["ls-files", "-z", "--others", "--ignored",
+                                        f"--exclude-per-directory={publish.IGNORE_FILE}"],
+                                 cwd=root, capture_output=True, env=env)
+            expected = set(out.stdout.decode("utf-8").split("\0")) - {"", publish.IGNORE_FILE}
+            rules = publish.Rules.load(root)
+            mine = {rel for rel in files if rules.why(rel) is not None}
+            if out.returncode != 0 or mine != expected:
+                differ.append(f"{lines!r}: only git {sorted(expected - mine)[:5]}, only course-tools "
+                              f"{sorted(mine - expected)[:5]}")
+            shutil.rmtree(root)
+    c.ok(not differ, f"{cases} random .courseignore files: what is not published is what git ignores "
+         f"(COURSEIGNORE_SEED={seed})", "\n        ".join(differ[:5]))
+
 
 def check_incremental_build(c: Checks, course_cmd: list[str], course: Path, extra: list[str], first_log: str) -> None:
     """Builds after the first: what they render, and that the site is the one a full render makes."""
@@ -494,6 +643,24 @@ def check_incremental_build(c: Checks, course_cmd: list[str], course: Path, extr
     differences = site_differences(full, dist)
     c.ok(code == 0 and "Running full Quarto render" in log and not differences,
          "after a render that failed, the next build renders everything", "\n        ".join(differences))
+
+    # A file that a page links to, taken off the site by a line of .courseignore, and published again.
+    ignore = course / publish.IGNORE_FILE
+    original = ignore.read_bytes()
+    warning = ("warning: lessons/week_01/lesson2.md: links to ../../references/keep.xlsx, which is not published "
+               "(.courseignore, line 9: references/keep.xlsx)")
+    try:
+        ignore.write_bytes(original + b"references/keep.xlsx\n")
+        code, log = build()
+        c.ok(code == 0 and "Running full Quarto render" in log and not (dist / "references/keep.xlsx").exists()
+             and warning in log.splitlines(),
+             "a linked file that .courseignore takes off (the last matching line counts) is gone after the next build",
+             "\n        ".join(log.strip().splitlines()[-5:]))
+    finally:
+        ignore.write_bytes(original)
+    code, log = build()
+    differences = site_differences(full, dist)
+    c.ok(code == 0 and not differences, "published again: the site of the first build", "\n        ".join(differences))
 
 
 def check_preview_stage(c: Checks, course_cmd: list[str], course: Path) -> None:
@@ -1151,8 +1318,21 @@ def check_site(c: Checks, dist: Path, html_only: bool) -> None:
     c.ok(not leaks, "no private content in any published file (search index included)", f"found in: {leaks}")
     zip_path = dist / "assignments/week_01/assignment2/week_01-assignment2.zip"
     names = zipfile.ZipFile(zip_path).namelist() if zip_path.is_file() else []
-    c.ok(names == ["week_01-assignment2/main.c"], "the starter zip has the starter files, without private ones",
+    c.ok(names == ["week_01-assignment2/.clang-format", "week_01-assignment2/main.c"],
+         "the starter zip has the starter files (hidden ones too), without private ones and those in .courseignore",
          f"zip contains: {names}")
+
+    c.section("Not published: .courseignore, folders at the root other than the course's own")
+    found = sorted(p.relative_to(dist).as_posix() for p in dist.rglob("*")
+                   if {"staff", "code", "demo"} & set(p.relative_to(dist).parts) or p.name == "grades.xlsx")
+    c.ok(not found, "no root staff/ or code/, no folder or file that .courseignore names is published (even linked)",
+         f"found: {found}")
+    c.ok("KEEP-XLSX" in read("references/keep.xlsx"), "a file that a `!` line publishes again is published (linked)")
+    c.ok(not (dist / ".courseignore").exists() and not (dist / "lessons/week_01/.courseignore").exists(),
+         ".courseignore itself is not published")
+    lesson = read("lessons/week_01/lesson2.html")
+    c.ok('href="../../references/keep.xlsx"' in lesson and 'href="../../code/main.c"' in lesson,
+         "the links stay on the page (Quarto's): the warning is the build's")
 
     c.section("Navigation")
     home = read("index.html")
@@ -1165,8 +1345,10 @@ def check_site(c: Checks, dist: Path, html_only: bool) -> None:
     qmd = [p.relative_to(dist).as_posix() for p in html_files if re.search(r'href="[^"]*\.qmd[#"]', p.read_text(errors="replace"))]
     c.ok(not qmd, "no links to .qmd files", f"in: {qmd}")
     md = [p.relative_to(dist).as_posix() for p in html_files
-          if re.search(r'href="(?![^"]*logbook1\.md")[^"]*\.md[#"]', p.read_text(errors="replace"))]
-    c.ok(not md, "no links to .md files (except logbook downloads)", f"in: {md}")
+          if re.search(r'href="(?![^"]*(?:logbook1|staff/notes|private/secret|references/gallery)\.md")[^"]*\.md[#"]',
+                       p.read_text(errors="replace"))]
+    c.ok(not md, "no links to .md files (except logbook downloads, and pages that are not published on purpose)",
+         f"in: {md}")
     try:
         index = json.loads(read("search.json"))
         c.ok(any("Superloops" in json.dumps(e) for e in index), "the search index covers the pages")
@@ -1280,10 +1462,14 @@ def check_site(c: Checks, dist: Path, html_only: bool) -> None:
          "bit values under the bit labels: start, D0 … D7, parity and stop of 'H' (0x48, even parity)", f"values: {values[:22]}")
 
     c.section("Draft pages are not published")
+    # lessons/week_01/lesson2.md links to the draft page on purpose (a warning; Quarto keeps the link to the .md)
+    deliberate = b'href="../../references/gallery.md"'
     leaks = [p.relative_to(dist).as_posix() for p in [*dist.rglob("*.html"), dist / "search.json"]
-             if p.is_file() and (b"DRAFT-ONLY-TEXT" in p.read_bytes() or b"gallery" in p.read_bytes())]
+             if p.is_file() and (b"DRAFT-ONLY-TEXT" in p.read_bytes()
+                                 or b"gallery" in p.read_bytes().replace(deliberate, b""))]
     c.ok(not (dist / "references" / "gallery.html").exists() and not leaks,
-         "a page with draft: true is not in the site, the search index or any link", f"found in: {leaks}")
+         "a page with draft: true is not in the site, the search index or any link "
+         "(but the one a page makes on purpose, with a warning)", f"found in: {leaks}")
 
     if html_only:
         c.skip("PDFs", "--html-only")
@@ -1434,6 +1620,8 @@ def main() -> int:
     check_slim_logic(c)
     check_menu_logic(c)
     check_incremental_logic(c)
+    check_publish_logic(c)
+    check_courseignore_git(c)
     if check_tools(c, course_cmd) and check_build(c, course_cmd, course, args.html_only):
         check_superloop_gcc(c, course)   # the blocks as the build read them (before `stage --preview`)
         check_site(c, course / "dist", args.html_only)

@@ -15,8 +15,8 @@ from pathlib import Path
 
 import yaml
 
-from . import __version__, incremental, menu, standalone, templates, tools
-from .course import CourseError, is_ignored, scan
+from . import __version__, incremental, menu, publish, standalone, templates, tools
+from .course import CourseError, scan
 from .stage import MANIFEST, Options, desired_files, sync
 from .statemachine import CACHE as STATEMACHINE_CACHE
 from .superloop import CACHE as SUPERLOOP_CACHE
@@ -132,20 +132,8 @@ def cmd_build(args) -> int:
 
 
 def _snapshot(source: Path) -> dict:
-    snap = {}
-    for dirpath, dirnames, filenames in os.walk(source):
-        dirnames[:] = [d for d in dirnames
-                       if not d.startswith(".") and d not in ("private", OUTPUT_DIR, standalone.OUTPUT_DIR)]
-        for name in filenames:
-            p = Path(dirpath) / name
-            if name.startswith(".") or is_ignored(p, source):
-                continue
-            try:
-                st = p.stat()
-            except FileNotFoundError:
-                continue
-            snap[str(p)] = (st.st_mtime_ns, st.st_size)
-    return snap
+    """What `course preview` watches (see publish.watched)."""
+    return publish.watched(source, also=(templates.DIR,))
 
 
 # How long `course preview` waits for Quarto to render a page before it writes the next one

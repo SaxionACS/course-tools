@@ -15,7 +15,8 @@ what changed recently.
 | `src/course_tools/standalone.py` | `course standalone`: one page as a single HTML file for Brightspace (`stage.Options.standalone`, a plain Quarto project in `.build-standalone/` with `embed-resources`), into `standalone/`; the menu's entries come from the sidebar |
 | `src/course_tools/slim.py` | `course standalone`: takes out of a page the CSS rules, fonts and scripts it cannot use (standard library only); `check.py` compares screenshots before and after |
 | `src/course_tools/menu.py` | the arrow-key menu of `course standalone` (termios / msvcrt, standard library only; `Menu` is tested without a terminal) |
-| `src/course_tools/course.py` | scans a course repository: weeks, pages, slides, logbooks; skips `private`, and draft pages (`draft: true`) except in `course preview` |
+| `src/course_tools/course.py` | scans a course repository: weeks, pages, slides, logbooks; skips what is not published (`publish.Rules`), and draft pages (`draft: true`) except in `course preview` |
+| `src/course_tools/publish.py` | what is not published: `private` folders, hidden files and the course's `.courseignore` (gitignore's patterns and rules, `!` included; `Rules`), the course's own folders (`CONTENT_DIRS`) and what `course preview` watches (standard library only; `check.py` compares it with `git ls-files --ignored`) |
 | `src/course_tools/stage.py` | writes the Quarto project in `.build/`: pages as `.qmd`, generated pages, zips, sidebar, `_quarto.yml`; rewrites only changed files |
 | `src/course_tools/markdown.py` | GitHub Markdown → Quarto: code fences, titles, `---` rules |
 | `src/course_tools/info.py`, `models.py`, `genai.py` | pages generated from `info/general.yaml`, `assessment.yaml`, `genAI.yaml` |
@@ -70,9 +71,13 @@ what changed recently.
   `superloop.js`'s own sandboxed interpreter (no compiler or toolchain, no
   I/O, no `eval`, at most 50 million statements per run), the same code as in
   the browser.
-- Nothing in a `private` directory of a course is ever published: not as a
-  page, not in a zip, not in the search index. Check paths *relative to the
-  course root*: on macOS, temporary directories are under `/private/var`.
+- Nothing in a `private` directory of a course is ever published, nor what
+  its `.courseignore` names, nor any folder at its root other than
+  `publish.CONTENT_DIRS`: not as a page, not in a zip, not in the search
+  index. Ask `publish.Rules` (the course's `course.rules`) wherever course
+  files are read; `!` in `.courseignore` never brings back a `private` folder
+  or a hidden file. Check paths *relative to the course root*: on macOS,
+  temporary directories are under `/private/var`.
 - Every feature works on the website and in the PDF (Typst). Interactive
   things get a static form in the PDF.
 - Course authors write plain Markdown that also reads well on GitHub. Prefer

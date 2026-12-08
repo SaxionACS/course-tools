@@ -1,0 +1,2 @@
+# Only the .courseignore at the root of the course is read (scripts/check.py).
+*.md

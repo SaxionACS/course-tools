@@ -28,7 +28,8 @@ course repository ──► course stage ──► .build/ (Quarto project) ─�
 
 1. `course` (Python, this repository) scans the course repository: weeks,
    lectures, assignments, slides, exams, references. Everything inside a
-   `private` directory is skipped.
+   `private` directory, hidden, or named in the course's `.courseignore` is
+   skipped, and so is every folder at the root other than the course's own.
 2. It generates a [Quarto](https://quarto.org) website project in `.build/`:
    - Markdown pages become `.qmd` files. A leading `# Title` becomes the page
      title, and ```` ```mermaid ```` / ```` ```plantuml ```` blocks become diagrams.
@@ -136,9 +137,11 @@ repositories.
    `https://saxionacs.github.io/<repository>/`.
 
 > **Visibility:** a GitHub Pages site is public, even when the repository is
-> private. Only the `private` directories stay out of the site. They are
-> still in the repository, so keep the repository private if it contains
-> solutions or exams.
+> private. Only `private` directories, what `.courseignore` names and the
+> folders at the root other than the course's own (`staff/`, `code/`, ...) stay
+> out of the site ([What is published](docs/authoring.md#what-is-published)).
+> They are still in the repository, so keep the repository private if it
+> contains solutions or exams.
 
 ### Linking pages in Brightspace
 
