@@ -14,7 +14,7 @@ Every release from 1.11.1 on has **platform notes**:
   basis and has no CI; see "Syncing macOS" in [CLAUDE.md](CLAUDE.md).
 - **Windows** (from 2.1.0): the same, for native Windows. Best effort, no CI.
 
-## 2.18.0 (unreleased)
+## 2.18.0 (2026-12-08)
 
 More ways to keep things off the website than `private` folders.
 
@@ -62,8 +62,8 @@ Platform notes:
 - **Dependencies:** none.
 - **Ubuntu / CI:** `scripts/check.py` passes on Ubuntu 24.04 (WSL), 298 checks,
   also `--html-only` (255); its new checks run with a `python3` without PyYAML.
-  The template stages as before, without warnings. The Check workflow has not
-  run yet.
+  The template stages as before, without warnings. The Check workflow passes
+  (298 checks).
 - **macOS:** untested. git's matching is case-sensitive here too
   (`core.ignorecase` is turned off for the comparison with git).
 - **Windows:** untested. The names in the random trees are valid Windows names;
